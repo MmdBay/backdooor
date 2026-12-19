@@ -98,8 +98,18 @@ func askSharedToken(side directSide) (string, bool) {
 // setupL3 builds an [l3] tunnel: a private network between the two servers.
 func setupL3(side directSide) {
 	fmt.Println()
-	carrier, ok := askL3Carrier()
+	carrier, native, ok := askSetupCarrier()
 	if !ok {
+		return
+	}
+	// AmneziaWG and the kernel tunnels are direct tunnels with their own
+	// wizards: the carrier list is where they are chosen, as in the panel.
+	switch native {
+	case NativeAWG:
+		setupAWG(side)
+		return
+	case nativeKernelChoice:
+		setupKernel(side)
 		return
 	}
 	// The Iran side decides everything the two ends must agree on and hands
@@ -126,6 +136,12 @@ func setupL3(side directSide) {
 		setupGRE(side)
 		return
 	}
+	// MASQUE's Iran end listens, which is the other way round from every
+	// carrier below, so it has its own short flow: see masquesetup.go.
+	if carrier == l3.CarrierMasque {
+		setupMasque(side)
+		return
+	}
 	// PCK forwards ports over KCP and has no TUN: none of the questions below
 	// about interfaces, addresses, MTU or error correction apply. See directpck.go.
 	if carrier == l3.CarrierPck {
@@ -145,6 +161,8 @@ func setupL3(side directSide) {
 	greKey := uint32(0)
 
 	cfg := l3Spec{Side: side, Carrier: carrier, Encap: encap, GREKey: greKey}
+	var own, ownRecord string
+	cfg.Name, own, ownRecord = askDirectIdentity(side, carrier)
 	// Chosen against what is already on the machine, so a second tunnel does
 	// not land on the first one's subnet. See freeL3Subnet. On Iran they are
 	// not asked at all — the code carries them to kharej — and can be changed
@@ -198,14 +216,16 @@ func setupL3(side directSide) {
 		}
 	}
 
-	cfg.Name = uniqueName(tui.PromptDefault("Tunnel Name", cfg.DefaultName()))
-
 	if !askL3Token(&cfg) {
 		return
 	}
 
 	if side == sideIran && len(cfg.Ports) > 0 {
-		cfg.AcceptUDP = tui.Confirm("Carry UDP As Well As TCP On Those Ports", false)
+		proto, ok := askPortProtocol(allPortProtocols, config.PortsTCP)
+		if !ok {
+			return
+		}
+		cfg.SetPortProtocol(proto)
 		// A second kharej asking for the first one's ports means "serve them
 		// from both", not "fail to bind". See l3share.go. Asked after UDP,
 		// because a shared port takes this tunnel's answer to it.
@@ -235,12 +255,14 @@ func setupL3(side directSide) {
 	// screen when the operator says yes.
 	link := ""
 	var extras linkExtras
+	extras.own = ownRecord
 	if side == sideIran {
 		extras.restartHours, extras.restartMinute = askScheduledRestart()
 		// The spoof carrier's kharej cannot learn this server's real address
 		// from packets that carry a forged one, so the link takes it along.
-		host := ""
-		if carrier == "spoof" {
+		// An address typed above is the one it names.
+		host := own
+		if carrier == "spoof" && host == "" {
 			host = linkHost()
 		}
 		link = pendingShareLinkFrom(cfg, host, extras)
@@ -378,6 +400,11 @@ func setupL3FromLink(chosen string) {
 			form.ServerAddr = host
 		}
 	}
+	if link.Tr == l3.CarrierMasque && strings.TrimSpace(form.ServerAddr) == "" {
+		// The link names the domain the certificate is for; from one made
+		// without it, it is asked.
+		form.ServerAddr = strings.Trim(strings.TrimSpace(tui.Prompt("Iran Domain (The Name Its Certificate Is For): ")), "[]")
+	}
 	if link.Tr == "spoof" {
 		// What the link cannot carry is this side's own: the source it forges,
 		// its interface — and, from a link made without it, where the Iran
@@ -405,6 +432,8 @@ func setupL3FromLink(chosen string) {
 	switch {
 	case l3.KernelCarrier(form.Carrier):
 		row(greKharejRow(form))
+	case form.Carrier == l3.CarrierMasque:
+		row("Dials", net.JoinHostPort(form.ServerAddr, form.TunnelPort)+" (UDP, certificate verified)")
 	default:
 		row("Listens On", "port "+form.TunnelPort)
 	}
@@ -435,7 +464,11 @@ func setupL3FromLink(chosen string) {
 		tui.Warn("Created, But " + service + " Is Not Running — Check Its Log.")
 	}
 	scheduleFromLink(form.Name, link)
-	tui.Info("Comes Up When The Iran Server Dials In.")
+	if link.Tr == l3.CarrierMasque {
+		tui.Info("Dials The Iran Server, Which Must Already Be Listening.")
+	} else {
+		tui.Info("Comes Up When The Iran Server Dials In.")
+	}
 	tui.PressEnter()
 }
 
@@ -618,6 +651,38 @@ func askL3Carrier() (string, bool) {
 	return carriers[i]["value"], true
 }
 
+// nativeKernelChoice is the setup list's name for "a kernel tunnel"; setupKernel
+// asks which method itself.
+const nativeKernelChoice = "kernel"
+
+// askSetupCarrier is askL3Carrier with the two native tunnels at the end, for
+// setting a tunnel up. An edit does not offer them: a tunnel is not moved from
+// one kind to the other. native is "" for a layer-3 carrier.
+func askSetupCarrier() (carrier, native string, ok bool) {
+	carriers := DirectCarriers()
+	opts := make([]tui.Option, 0, len(carriers)+2)
+	for _, c := range carriers {
+		desc := c["desc"]
+		if c["needsRoot"] != "" {
+			desc += " · needs root"
+		}
+		opts = append(opts, tui.Option{Title: c["label"], Desc: desc})
+	}
+	opts = append(opts,
+		tui.Option{Title: "AmneziaWG", Desc: "independent native IP tunnel — UDP, Linux and TUN required"},
+		tui.Option{Title: "Kernel Tunnel", Desc: "FOU-GRE, GUE-IPIP, IPIP, SIT and xGRE, built by the Linux kernel — NOT encrypted"})
+	i := tui.ChooseOpt("How Should The Packets Travel?", opts)
+	switch {
+	case i < 0:
+		return "", "", false
+	case i < len(carriers):
+		return carriers[i]["value"], "", true
+	case i == len(carriers):
+		return "", NativeAWG, true
+	}
+	return "", nativeKernelChoice, true
+}
+
 // askGREKey is the RFC 2890 key, which both GRE kinds offer and mean the same
 // thing by: a number that separates tunnels sharing the same two endpoints.
 func askGREKey() uint32 {
@@ -672,9 +737,7 @@ func summariseL3(cfg l3Spec, link string) {
 		ports := "none (TUN)"
 		if len(cfg.Ports) > 0 {
 			ports = strings.Join(cfg.Ports, ", ")
-			if cfg.AcceptUDP {
-				ports += "  (TCP + UDP)"
-			}
+			ports += "  (" + portProtocolLabel(cfg.PortProtocol()) + ")"
 		}
 		row("Forwarded Ports", ports)
 	} else if !kernel {
@@ -870,4 +933,35 @@ func askL3FECPair(cfg *l3Spec) {
 		plan := defaultL3FEC()
 		cfg.FECData, cfg.FECParity = plan.Data, plan.Parity
 	}
+}
+
+// askDirectIdentity opens a direct tunnel's wizard the way the reverse one
+// opens: the tunnel's name, then this server's address when it is the Iran
+// side — the kharej reads it from the setup link — and the kharej's own after
+// it, which each flow asks as it always did. own is what to put in the link as
+// this server's address; record is the part of it worth keeping, which is
+// nothing when it is just what detection would have found.
+func askDirectIdentity(side directSide, carrier string) (name, own, record string) {
+	name = uniqueName(tui.PromptDefault("Tunnel Name", freeName(strings.ToLower(carrier)+"-"+side.String())))
+	if side != sideIran {
+		return name, "", ""
+	}
+	detected := PublicIPv4()
+	if detected == "-" {
+		detected = ""
+	}
+	for {
+		raw := tui.PromptDefault("Iran IP Or Domain (This Server, What The Link Names)", detected)
+		a, err := cleanAddress("this server's address", raw)
+		if err != nil {
+			tui.Error(err.Error())
+			continue
+		}
+		own = a
+		break
+	}
+	if own != detected {
+		record = own
+	}
+	return name, own, record
 }

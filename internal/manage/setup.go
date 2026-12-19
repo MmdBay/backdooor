@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
-	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -31,13 +30,13 @@ type transportEntry struct {
 // belong to, so the setup menu asks "which kind of connection?" before asking
 // for a specific variant.
 //
-// There was an Experimental family here, holding xDi and — before it — IP
-// spoofing. Both are direct-tunnel carriers now, for the same reason: a reverse
-// tunnel is a control channel plus a pool of connections, each its own session,
-// and neither carrier gives a receiver anything to tell those sessions apart
-// by. They were offered here long after they had stopped being able to carry
-// traffic in this shape. They are chosen under Direct, where the single session
-// is what they can actually serve.
+// IP spoofing is a direct-tunnel carrier only: a reverse tunnel is a control
+// channel plus a pool of connections, each its own session, and forged-source
+// packets give the receiver nothing to tell those sessions apart by. xDi was
+// taken off this menu for the same reason, and is back as xDiRvs (transport =
+// "xdi"): every session now carries its own echo identifier, which the server
+// keys its sessions on (see icmpconn_linux.go), so the reverse shape works over
+// ICMP. Under Direct it remains the xDi carrier.
 type transportGroup struct {
 	label, desc string
 	entries     []transportEntry
@@ -63,20 +62,84 @@ var transportGroups = []transportGroup{
 	}},
 }
 
-// The engine's transports plus the managed HTTPS ones. The panel offers the
-// HTTPS ones on the Iran side only; see TransportFamilies.
+// icmpGroup is the reverse xDi. It comes after HTTPS, so the families that
+// were there before it keep their numbers.
+var icmpGroup = transportGroup{"ICMP", "rides inside ping — for a path that filters TCP and UDP but not ICMP", []transportEntry{
+	{"xDiRvs", "reverse xDi: KCP + FEC inside ICMP echo — experimental; Linux, needs root", "xdi"},
+}}
+
+// experimentalGroup is the shapes whose wire may still change between
+// versions. Each runs on an engine transport with a setting of its own; see
+// experimentalBase.
+var experimentalGroup = transportGroup{"Experimental", "new shapes — the same build on both servers; the wire may change between versions", []transportEntry{
+	{"Sudoku", "Stealth written as plain text: the stream looks like text, not random bytes", "sudoku"},
+	{"Ledger", "looks like a log agent uploading to a collector — HTTP POSTs of JSON lines", "ledger"},
+	{"Tide", "Ledger over several connections: uploads spread out, replies on a config watch", "tide"},
+	{"Chameleon", "a different cover per connection — Sudoku, Ledger, Stealth+ — each on its own port", "chameleon"},
+}}
+
+// experimentalEncryption is the encryption each Experimental transport is
+// tcpmux with; the transport's name is its encryption's.
+var experimentalEncryption = map[string]string{"sudoku": config.EncSudoku, "ledger": config.EncLedger, "tide": config.EncTide, "chameleon": config.EncChameleon}
+
+// experimentalBase is what an Experimental transport runs on: the engine
+// transport and the encryption that make it.
+func experimentalBase(value string) (transport, encryption string, ok bool) {
+	if enc, ok := experimentalEncryption[value]; ok {
+		return "tcpmux", enc, true
+	}
+	return "", "", false
+}
+
+// experimentalOf is the Experimental transport tcpmux with encryption enc
+// is, or "".
+func experimentalOf(transport, enc string) string {
+	if transport != "tcpmux" {
+		return ""
+	}
+	for name, e := range experimentalEncryption {
+		if e == enc {
+			return name
+		}
+	}
+	return ""
+}
+
+// listedTransport is a listed tunnel's transport as the menus name it: an
+// HTTPS carrier or an Experimental transport by its own name, not the tcp or
+// tcpmux under it.
+func listedTransport(t Tunnel) string {
+	if t.Helper != "" {
+		return t.Helper
+	}
+	if name := experimentalOf(t.Transport, t.Encryption); name != "" {
+		return name
+	}
+	return t.Transport
+}
+
+// linkTransport is the transport a setup link builds, as the menus name it.
+func linkTransport(l ShareLink) string {
+	if name := experimentalOf(l.Tr, l.Enc); name != "" {
+		return name
+	}
+	return l.Tr
+}
+
+// The engine's transports plus the managed HTTPS ones, then ICMP. The panel
+// offers the HTTPS ones on the Iran side only; see TransportFamilies.
 func cliTransportGroups() []transportGroup {
 	return append(append([]transportGroup(nil), transportGroups...), transportGroup{
 		"HTTPS", "encrypted reverse TCP — Linux, matching versions on both sides", []transportEntry{
-			{"Naive / HTTP2", "HTTPS proxy — certificate or a private trust file", "naive"},
-			{"XHTTP / TLS", "HTTP/2 streaming — certificate or a private trust file", "xhttp"},
-			{"REALITY / Vision", "TLS cover endpoint — no local certificate required", "reality"},
+			{"Native", "an HTTPS proxy — a private certificate is made for you", "naive"},
+			{"XHTTP", "HTTP/2 streaming over TLS — a private certificate is made for you", "xhttp"},
+			{"Vision", "shows a real site's TLS — no certificate or domain needed", "vision"},
 		},
-	})
+	}, icmpGroup, experimentalGroup)
 }
 
 func managedTransport(value string) bool {
-	return value == "naive" || value == "xhttp" || value == "reality"
+	return value == "naive" || value == "xhttp" || value == "vision"
 }
 
 func selectedTransport(s TunnelSpec) string {
@@ -84,10 +147,13 @@ func selectedTransport(s TunnelSpec) string {
 		return "naive"
 	}
 	if s.XrayServer.Enabled() {
-		return s.XrayServer.Mode
+		return config.XrayMode(s.XrayServer.Mode)
 	}
 	if s.XrayClient.Enabled() {
-		return s.XrayClient.Mode
+		return config.XrayMode(s.XrayClient.Mode)
+	}
+	if name := experimentalOf(s.Transport, s.Encryption.EncryptionMode()); name != "" {
+		return name
 	}
 	return s.Transport
 }
@@ -116,11 +182,6 @@ func clearManagedTransport(s *TunnelSpec) {
 	s.XrayServer, s.XrayClient = config.XrayServerConfig{}, config.XrayClientConfig{}
 }
 
-func managedHelperPath(tool string) string {
-	version := map[string]string{"naive": "v154.0.8037.49-5", "sing-box": "v1.14.2", "xray": "v26.3.27"}[tool]
-	return filepath.Join("/usr/local/lib/backpack/helpers", tool, version+"-"+runtime.GOARCH, tool)
-}
-
 func defaultString(value, fallback string) string {
 	if value != "" {
 		return value
@@ -142,34 +203,6 @@ func managedSecret(label, current, suggested string) string {
 	return tui.Prompt(label + ": ")
 }
 
-func managedCertificate(s TunnelSpec, host string, cert, key string) (string, string, bool) {
-	choice := tui.ChooseOpt("HTTPS Certificate", []tui.Option{
-		{Title: "Existing Certificate And Key", Desc: "use PEM files, including an existing Let's Encrypt certificate"},
-		{Title: "Generate Private Certificate", Desc: "copy its public PEM to Kharej and set the CA file there"},
-	})
-	switch choice {
-	case 0:
-		cert = tui.PromptDefault("Certificate File (fullchain.pem)", cert)
-		key = tui.PromptDefault("Private Key File (privkey.pem)", key)
-	case 1:
-		host = tui.PromptDefault("Certificate Hostname Or IP (What Kharej Dials)", host)
-		if host == "" {
-			tui.Error("A certificate hostname or IP is required.")
-			return "", "", false
-		}
-		var err error
-		cert, key, err = EnsureSelfSignedCert(s.Name+"-https", host)
-		if err != nil {
-			tui.Error(err.Error())
-			return "", "", false
-		}
-		tui.Info("Copy Only The Public Certificate To Kharej: " + cert)
-	default:
-		return "", "", false
-	}
-	return cert, key, true
-}
-
 func managedUUID() (string, error) {
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
@@ -179,7 +212,7 @@ func managedUUID() (string, error) {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:]), nil
 }
 
-func managedRealityKey(current string) (string, string, error) {
+func managedVisionKey(current string) (string, string, error) {
 	var key *ecdh.PrivateKey
 	var err error
 	if current == "" {
@@ -192,7 +225,7 @@ func managedRealityKey(current string) (string, string, error) {
 		}
 	}
 	if err != nil {
-		return "", "", fmt.Errorf("invalid REALITY private key: %w", err)
+		return "", "", fmt.Errorf("invalid Vision private key: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(key.Bytes()), base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()), nil
 }
@@ -227,10 +260,10 @@ func managedEndpointClash(s TunnelSpec) string {
 // setupManagedCarrier collects a complete role-specific configuration before
 // modifying the caller. The public endpoint and private reverse port are distinct.
 func setupManagedCarrier(s *TunnelSpec, chosen, public, host string) bool {
-	return setupManagedCarrierWithProbe(s, chosen, public, host, probeRealitySetup)
+	return setupManagedCarrierWithProbe(s, chosen, public, host, probeVisionSetup)
 }
 
-func setupManagedCarrierWithProbe(s *TunnelSpec, chosen, public, host string, probe realitySetupProbe) bool {
+func setupManagedCarrierWithProbe(s *TunnelSpec, chosen, public, host string, probe visionSetupProbe) bool {
 	if !managedTransport(chosen) || (s.Role != "server" && s.Role != "client") {
 		tui.Error("Invalid managed HTTPS transport or tunnel role.")
 		return false
@@ -239,9 +272,7 @@ func setupManagedCarrierWithProbe(s *TunnelSpec, chosen, public, host string, pr
 		tui.Error("Managed HTTPS transports require Linux.")
 		return false
 	}
-	if chosen == "reality" {
-		defer tui.QuickDefaults()()
-	}
+	defer tui.QuickDefaults()()
 	n := *s
 	wasManaged := managedTransport(selectedTransport(n))
 	internal := "3080"
@@ -252,11 +283,16 @@ func setupManagedCarrierWithProbe(s *TunnelSpec, chosen, public, host string, pr
 			internal = addrPort(n.RemoteAddr)
 		}
 	}
-	tui.Info("TCP Forwarding Only. Set The Same Internal Port And Security Token On Both Sides.")
-	if chosen == "reality" && n.Role == "server" && !wasManaged {
-		internal = realityInternalPort(public, n.Ports)
+	if n.Role == "server" && !wasManaged {
+		internal = managedInternalPort(public, n.Ports)
 	}
-	internal = strings.TrimSpace(tui.PromptDefault("Internal Reverse Port On Iran (Must Match Kharej)", internal))
+	// The Iran end picks its loopback port itself and the setup link carries
+	// it, so it asks only when none is free. A kharej set up by hand must
+	// type Iran's.
+	if n.Role == "client" || !validPort(internal) || internal == addrPort(public) {
+		tui.Info("TCP Forwarding Only. Set The Same Internal Port And Security Token On Both Sides.")
+		internal = strings.TrimSpace(tui.PromptDefault("Internal Reverse Port On Iran (Must Match Kharej)", internal))
+	}
 	if !validPort(internal) || internal == addrPort(public) {
 		tui.Error("The internal port must be valid and differ from the public HTTPS port.")
 		return false
@@ -273,72 +309,21 @@ func setupManagedCarrierWithProbe(s *TunnelSpec, chosen, public, host string, pr
 		n.RemoteAddr = net.JoinHostPort("127.0.0.1", internal)
 	}
 	clearManagedTransport(&n)
-	if chosen == "reality" {
-		if !configureReality(&n, *s, public, probe) {
+	if chosen == "vision" {
+		if !configureVision(&n, *s, public, wasManaged, probe) {
 			return false
 		}
 	} else if chosen == "naive" {
-		if n.Role == "server" {
-			x := s.NaiveServer
-			x.Binary = tui.PromptDefault("Sing-Box Binary", defaultString(x.Binary, managedHelperPath("sing-box")))
-			x.Listen = public
-			x.Username = tui.PromptDefault("Naive Username (Same On Kharej)", defaultString(x.Username, "backpack"))
-			x.Password = managedSecret("Naive Password (Same On Kharej)", x.Password, randomToken(32))
-			var ok bool
-			x.Certificate, x.Key, ok = managedCertificate(n, host, x.Certificate, x.Key)
-			if !ok {
-				return false
-			}
-			n.NaiveServer = x
-		} else {
-			x := s.NaiveClient
-			x.Binary = tui.PromptDefault("NaiveProxy Binary", defaultString(x.Binary, managedHelperPath("naive")))
-			x.Server = public
-			x.Username = tui.PromptDefault("Naive Username (From Iran)", defaultString(x.Username, "backpack"))
-			x.Password = managedSecret("Naive Password (From Iran)", x.Password, "")
-			x.CAFile = tui.PromptDefault("CA File (Required For A Private Certificate; Empty For Public TLS)", x.CAFile)
-			n.NaiveClient = x
+		if !configureNaive(&n, *s, public, host) {
+			return false
 		}
-	} else { // XHTTP retains its certificate and path questions.
-		id, serverName, path := "", host, ""
-		if n.Role == "server" {
-			id, serverName, path = s.XrayServer.UUID, defaultString(s.XrayServer.ServerName, host), s.XrayServer.Path
-		} else {
-			id, serverName, path = s.XrayClient.UUID, defaultString(s.XrayClient.ServerName, host), s.XrayClient.Path
-		}
-		if id == "" && n.Role == "server" {
-			var err error
-			id, err = managedUUID()
-			if err != nil {
-				tui.Error(err.Error())
-				return false
-			}
-		}
-		id = tui.PromptDefault("VLESS UUID (Same On Both Sides)", id)
-		serverName = tui.PromptDefault("TLS Server Name", serverName)
-		if path == "" && n.Role == "server" {
-			path = "/" + randomToken(24)
-		}
-		path = tui.PromptDefault("XHTTP Path (Same On Both Sides)", path)
-		if n.Role == "server" {
-			x := config.XrayServerConfig{Listen: public, Mode: chosen, UUID: id, ServerName: serverName, Path: path}
-			x.Binary = tui.PromptDefault("Xray Binary", defaultString(s.XrayServer.Binary, managedHelperPath("xray")))
-			x.Host = tui.PromptDefault("HTTP Host (Optional; Same On Kharej)", s.XrayServer.Host)
-			var ok bool
-			x.Certificate, x.Key, ok = managedCertificate(n, serverName, s.XrayServer.Certificate, s.XrayServer.Key)
-			if !ok {
-				return false
-			}
-			n.XrayServer = x
-		} else {
-			x := config.XrayClientConfig{Server: public, Mode: chosen, UUID: id, ServerName: serverName, Path: path}
-			x.Binary = tui.PromptDefault("Xray Binary", defaultString(s.XrayClient.Binary, managedHelperPath("xray")))
-			x.Host = tui.PromptDefault("HTTP Host (Optional; From Iran)", s.XrayClient.Host)
-			x.CAFile = tui.PromptDefault("CA File (Required For A Private Certificate; Empty For Public TLS)", s.XrayClient.CAFile)
-			n.XrayClient = x
-		}
+	} else if !configureXHTTP(&n, *s, public, host) {
+		return false
 	}
 	tui.StopIfInputGone()
+	// Each helper keeps the encryption it can carry inside it, and no splash.
+	n.Encryption.Splash, n.Encryption.ShadowSNI = false, ""
+	n.SetEncryption(n.Encryption.EncryptionMode())
 	if err := validateManagedSpec(n); err != nil {
 		tui.Error("HTTPS configuration: " + err.Error())
 		return false

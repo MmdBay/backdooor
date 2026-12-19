@@ -16,6 +16,7 @@ import * as api from '../api.js';
 import { toast, oops } from '../ui/toast.js';
 import { confirmBox } from '../ui/confirm.js';
 import { svg } from '../lib/icons.js';
+import { groupRow, historySummary } from '../lib/testhistory.js';
 
 const PRESETS = [
   { v: 'balance', label: 'Balance', note: 'least memory' },
@@ -50,6 +51,12 @@ const stepOf = st => (st === 'done' ? 3 : st === 'running' ? 2 : st === 'waiting
 
 let preset = 'turbo';
 let pathMode = '';
+/* 'full' measures speed; 'gaming' measures what a game feels and skips the speed test. */
+let mode = 'full';
+/* The transports the next test is limited to; empty is all of them. `pick` is
+   whether the chooser is open, kept apart so opening it does not limit anything. */
+const chosen = new Set();
+let pick = false;
 
 function stepper(st) {
   const at = stepOf(st);
@@ -106,9 +113,9 @@ function startPane(v) {
   return `<div class="ct-l-in fade">
     <span class="ct-kick">New test</span>
     <div class="tl-lede"><b>Every transport, tried for real between this server and one kharej.</b>
-      <span>Five minutes of stability checks, then about 16–25 seconds of speed testing per healthy tunnel.
-        Download and upload are measured with four connections and again with sixteen, one tunnel at a time;
-        the max is the best second the tunnel carried. The test tunnels run on free ports and are
+      <span>Five minutes of stability checks, then about 25–60 seconds of speed testing per healthy tunnel.
+        Download and upload start at 4 connections and climb to 64 while the tunnel gets faster, one tunnel at a time;
+        the max is the best second it carried. The test tunnels run on free ports and are
         removed when it ends — nothing is left behind on either server.</span></div>
     <div class="tl-f ct-field"><span>IP paths to test</span>
       <div class="tl-seg" id="ctPathMode">${[['both','Both, sequentially'],['ipv4','IPv4'],['ipv6','IPv6'],['manual','One address']].map(([value,label]) =>
@@ -122,6 +129,16 @@ function startPane(v) {
       <div class="tl-seg" id="ctPreset">${PRESETS.map(p =>
         `<button type="button" data-p="${p.v}" class="${p.v === preset ? 'on' : ''}">
            ${p.label}<small>${p.note}</small></button>`).join('')}</div></div>
+    <div class="tl-f ct-field"><span>What to measure</span>
+      <div class="tl-seg" id="ctMode">${[['full','Full test','speed and stability'],['gaming','Gaming','latency, jitter, loss']].map(([value,label,note]) =>
+        `<button type="button" data-mode="${value}" class="${mode === value ? 'on' : ''}" aria-pressed="${mode === value}">${label}<small>${note}</small></button>`).join('')}</div>
+      <div class="tl-note" id="ctModeNote" ${mode === 'gaming' ? '' : 'hidden'}>Ten echoes a second for thirty seconds per transport, no speed test — about two minutes in all. The best transport is the one with the lowest round trip, steadiest jitter and least loss, not the fastest.</div></div>
+    <div class="tl-f ct-field"><span>Transports</span>
+      <div class="tl-seg" id="ctScope">${[[false,'All of them'],[true,'Only some']].map(([value,label]) =>
+        `<button type="button" data-scope="${value}" class="${pick === value ? 'on' : ''}" aria-pressed="${pick === value}">${label}</button>`).join('')}</div>
+      <div class="ct-pick" id="ctPick" ${pick ? '' : 'hidden'}>${(v.transports || []).map(t =>
+        `<label class="ct-chip"><input type="checkbox" data-t="${esc(t.id)}" ${chosen.has(t.id) ? 'checked' : ''}><span>${esc(t.name)}${t.direct ? '<small>direct</small>' : ''}</span></label>`).join('')}
+        <div class="tl-note">Tick the ones to test. Nothing ticked tests them all; fewer transports is a much shorter test.</div></div></div>
     ${v.root ? '' : `<div class="tl-note wr">The panel is not running as root, so the direct tunnels, PCK and the IP-spoofing check are left out.</div>`}
     <span class="sp"></span>
     <button class="tl-btn solid ct-go" id="ctStart">${ICON.play}Start the test</button>
@@ -247,6 +264,8 @@ function rowHTML() {
 /* A rate as the rows print it: one decimal under ten, whole above. */
 const mbps = v => v.toFixed(v < 10 ? 1 : 0);
 /* The best second leads; the sustained rate sits beside it, quieter. */
+/* The same ranking the verdict uses: the average round trip, twice the jitter, ten ms per percent lost. */
+const latencyScore = r => (r.rtt || 0) + 2 * (r.jitterMs || 0) + 10 * (r.lossPct || 0);
 const rate = (avg, peak) => `<b>${mbps(Math.max(avg, peak || 0))}</b> Mb/s${peak > avg ? ` <span class="mx">avg ${mbps(avg)}</span>` : ''}`;
 
 /* A row is patched, never redrawn, so its bar slides from where it was and the
@@ -266,6 +285,7 @@ function fillRow(n, r) {
   n.querySelector('.ec').textContent = r.status === 'skipped' ? '—' : `${testing ? r.tried : r.ok}/${total}`;
   n.querySelector('.fg').innerHTML = [
     r.rtt ? `<span><b>${r.rtt}</b> ms</span>` : '',
+    r.gaming && r.status === 'ok' ? `<span>±<b>${r.jitterMs || 0}</b> ms</span><span>worst <b>${r.worstMs || 0}</b> ms</span><span><b>${(r.lossPct || 0).toFixed(1)}</b>% lost</span>` : '',
     r.mbps ? `<span>↓ ${rate(r.mbps, r.peakMbps)}</span>` : '',
     r.uploadMbps ? `<span>↑ ${rate(r.uploadMbps, r.uploadPeakMbps)}</span>` : '',
   ].join('');
@@ -298,6 +318,10 @@ export function connTestView(ctx) {
         <div class="ct-rf" id="ctRFoot" hidden></div>
       </section>
     </div>
+    <section class="tl-card ct-hist" id="ctHist" aria-label="Earlier tests">
+      <div class="ct-rt"><b>Earlier tests</b><small id="ctHistSum">…</small></div>
+      <div class="ct-hbody" id="ctHistBody"></div>
+    </section>
   </div>`;
   const steps = $('#ctSteps', view), stateEl = $('#ctState', view);
   const left = $('#ctLeft', view), rHead = $('#ctRHead', view), list = $('#ctList', view), rFoot = $('#ctRFoot', view);
@@ -416,7 +440,8 @@ export function connTestView(ctx) {
       let grp = list.querySelector(`.ct-group[data-k="${g.k}"]`);
       if (!items.length) { grp?.remove(); return; }
       if (st !== 'running') {
-        items = items.slice().sort((a, b) => (order[a.status] - order[b.status]) || ((b.mbps || 0) - (a.mbps || 0)));
+        items = items.slice().sort((a, b) => (order[a.status] - order[b.status]) ||
+          (a.gaming && b.gaming ? latencyScore(a) - latencyScore(b) : (b.mbps || 0) - (a.mbps || 0)));
       }
       if (!grp) {
         grp = document.createElement('div');
@@ -469,8 +494,34 @@ export function connTestView(ctx) {
     paintRight(detail, phase(detail));
   };
 
+  /* The saved tests, as the menu's Test history prints them. Read when the
+     page opens and again each time a test settles, which is when one is saved.
+     A failure leaves what was there: this is a reference under the test, and
+     must not take the test's own page down with it. */
+  let histFor = '';
+  const loadHistory = async () => {
+    try {
+      const h = await api.connTestHistory();
+      $('#ctHistSum', view).textContent = historySummary(h);
+      const rows = (h.compare || []).map(groupRow);
+      $('#ctHistBody', view).innerHTML = (h.warning ? `<p class="tl-meta">${esc(h.warning)}</p>` : '') + (rows.length
+        ? `<table class="ct-htab"><thead><tr><th>Transport</th><th>Path</th><th>Steady</th><th>Loss</th><th>RTT</th><th>Speed</th></tr></thead><tbody>${
+          rows.map(r => `<tr><td><b>${esc(r.name)}</b> <small>${esc(r.kind)}</small>${r.gaming ? ' <span class="tl-pill"><i></i>gaming</span>' : ''}</td>
+            <td>${esc(r.where || '—')} <small>${esc(r.preset)}</small></td><td>${esc(r.steady)}</td><td>${esc(r.loss || '—')}</td>
+            <td>${esc(r.rtt || '—')}</td><td>${esc(r.speed || '—')}</td></tr>`).join('')}</tbody></table>
+          <p class="tl-meta">Steady is how many saved runs held, not an uptime percentage. Tests stopped early and skipped rows are left out; a gaming test is compared only with other gaming tests.</p>`
+        : '<p class="tl-meta">Run a test and its result stays here, so a transport can be compared across days.</p>');
+    } catch (e) { if (!histFor) $('#ctHistSum', view).textContent = 'could not be read'; }
+  };
+
   const load = async () => {
-    try { paint(await api.connTest()); } catch (e) { if (!last) oops(e); }
+    try {
+      const v = await api.connTest();
+      paint(v);
+      /* A test that has just settled has just been saved. */
+      const key = ['done', 'failed', 'stopped'].includes(phase(v)) ? `${phase(v)}:${v.finished || v.started || ''}` : '';
+      if (key !== histFor) { histFor = key; loadHistory(); }
+    } catch (e) { if (!last) oops(e); }
   };
 
   const schedule = () => {
@@ -490,6 +541,18 @@ export function connTestView(ctx) {
       $('#ctV4Field',view).hidden = !['ipv4','both'].includes(pathMode);
       $('#ctV6Field',view).hidden = !['ipv6','both'].includes(pathMode);
       $('#ctManualField',view).hidden = pathMode !== 'manual';
+      return;
+    }
+    if (b.dataset.mode) {
+      mode = b.dataset.mode;
+      b.parentElement.querySelectorAll('button').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
+      $('#ctModeNote',view).hidden = mode !== 'gaming';
+      return;
+    }
+    if (b.dataset.scope !== undefined) {
+      pick = b.dataset.scope === 'true';
+      b.parentElement.querySelectorAll('button').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
+      $('#ctPick',view).hidden = !pick;
       return;
     }
     if (b.dataset.p) {
@@ -516,7 +579,7 @@ export function connTestView(ctx) {
       b.innerHTML = `${ICON.play}Starting…`;
       try {
         fresh = false; selectedPath = -1;
-        paint(await api.connTestStart({ host, preset, path: pathMode, ipv4, ipv6 }));
+        paint(await api.connTestStart({ host, preset, path: pathMode, ipv4, ipv6, only: pick ? [...chosen] : [], mode }));
         schedule();
       } catch (e) { oops(e); b.disabled = false; b.innerHTML = `${ICON.play}Start the test`; }
       return;
@@ -528,9 +591,18 @@ export function connTestView(ctx) {
     }
   });
 
+  /* A ticked transport joins the test's limit; the repaint on the next poll
+     reads it back from `chosen`, so ticking one is never lost to it. */
+  view.addEventListener('change', e => {
+    const box = e.target.closest?.('input[data-t]');
+    if (!box) return;
+    if (box.checked) chosen.add(box.dataset.t); else chosen.delete(box.dataset.t);
+  });
+
   /* The dial moves every second between polls. */
   tick = setInterval(paintClock, 1000);
 
+  loadHistory();
   load().then(schedule);
   ctx.setTeardown(() => { alive = false; clearTimeout(timer); clearInterval(tick); });
 }

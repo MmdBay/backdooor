@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/backpack/backpack/cmd"
+	"github.com/backpack/backpack/internal/amneziawg"
 	"github.com/backpack/backpack/internal/app"
 	"github.com/backpack/backpack/internal/cli"
 	"github.com/backpack/backpack/internal/localproxy"
@@ -34,8 +35,20 @@ var logger = utils.NewLogger("info")
 //   - Panel:    `-webui` / `-monitor` / `-proxy` — long-lived control services
 //   - One-shot: `-v`, `-restart-all`, `-telegram-report`, plus cli subcommands
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "awg" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := amneziawg.Run(ctx, os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	// --- Fleet far-side (`backpack node …`) — before flag.Parse -------------
 	// Used to install an agent; now only `node exec` over SSH. See nodecmd.go.
+	// Handled before the flags, because it is a subcommand with flags of its
+	// own: `backpack node setup --panel ... --key ...`. The flag package would
+	// stop at "node" and report the rest as unknown.
 	if len(os.Args) > 1 && os.Args[1] == "node" {
 		runNode(os.Args[2:])
 		return
@@ -65,6 +78,8 @@ func main() {
 	showVersion := flag.Bool("v", false, "print the version and exit")
 	restartAll := flag.Bool("restart-all", false, "restart every configured tunnel and exit (used by the auto-refresh job)")
 	tgReport := flag.Bool("telegram-report", false, "send a Telegram status report and exit (used by the scheduled job)")
+	mcpMode := flag.Bool("mcp", false, "answer an AI assistant over standard input and output (read-only tools; see the panel's Assistant page)")
+	mcpOpen := flag.Bool("mcp-unmasked", false, "with --mcp: do not hide tunnel names and the host part of addresses from the assistant")
 	webPanel := flag.Bool("webui", false, "run the web panel (used by the backpack-webui service)")
 	monitorMode := flag.Bool("monitor", false, "run the watchdog, Telegram bot and alerts (used by the backpack-monitor service)")
 	proxyMode := flag.Bool("proxy", false, "run the built-in SOCKS5/HTTP proxy (used by the backpack-proxy service)")
@@ -82,6 +97,14 @@ func main() {
 	case *tgReport:
 		if err := telegram.SendStatusNow(); err != nil {
 			logger.Errorf("telegram report failed: %v", err)
+			os.Exit(1)
+		}
+		return
+	case *mcpMode:
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := webui.ServeMCP(ctx, os.Stdin, os.Stdout, !*mcpOpen); err != nil {
+			fmt.Fprintln(os.Stderr, "backpack --mcp:", err)
 			os.Exit(1)
 		}
 		return

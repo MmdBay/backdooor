@@ -13,10 +13,26 @@ import { bytes, speed, kindLabel, flag } from '../lib/format.js';
 import * as store from '../store.js';
 import * as api from '../api.js';
 import { toast, oops, onFix } from '../ui/toast.js';
-import { confirmBox } from '../ui/confirm.js';
+import { confirmBox, askBox } from '../ui/confirm.js';
+import { addPorts } from '../lib/ports.js';
+import { peerAuthPrompt } from '../lib/peerauth.js';
+import { pingLine, pingSummary } from '../lib/pingall.js';
+import { newIranAddress, addBackupAddress } from '../lib/addresses.js';
 import { go } from '../router.js';
 import { statsOf, trendText, NEUTRAL_PCT } from '../lib/trend.js';
 import { svg } from '../lib/icons.js';
+
+/* Only a server end that carries forwarded ports over a reverse transport has
+ * a list to add to. A direct tunnel keeps its ports on another form. */
+function canAddPort(t) {
+  return !!t.quotaSettable && t.role === 'server' && t.direction !== 'direct';
+}
+
+/* The kharej end of a reverse tunnel is the one that dials the Iran server, so
+ * it is the one with an address to change and a list of backups to add to. */
+function canChangeIran(t) {
+  return t.role === 'client' && t.direction !== 'direct' && !!t.addr;
+}
 
 /* ---- the rate chart behind a card ---------------------------------------- */
 /* The preview drew a fixed path; this is the same shape from real samples. */
@@ -205,7 +221,8 @@ function card(t, idx) {
   const label = stateLabel(t);
   const hasPing = t.ping !== undefined && t.ping >= 0;
   const dir = t.direction === 'direct' ? 'Direct' : 'Reverse';
-  const carrier = (t.carrier || t.transport || '').toUpperCase();
+  // naive is shown by its name in the menus, Native.
+  const carrier = ({ naive: 'native' }[t.carrier] || t.carrier || t.transport || '').toUpperCase();
   // ports arrives as one ", "-joined string, not a list — an empty one is
   // falsy and so used to fall through to a harmless [], which is why only a
   // tunnel that actually forwards a port ever hit this.
@@ -215,7 +232,7 @@ function card(t, idx) {
   const ports = String(t.ports || '').split(',')
     .map(p => p.trim()).filter(Boolean)
     .map(p => p.split('=')[0]).join(', ');
-  const [ip, port] = String(t.addr || '').split(':');
+  const [ip, port] = splitAddr(t.addr);
 
   const series = seriesOf(t);
   const st = statsOf(series.map(p => p.v));
@@ -265,11 +282,12 @@ ${field(t, idx)}
   <!-- The headline is the ping: the one figure that says how this tunnel is
        behaving right now. What it has carried is a total, and a total is a
        fact about the past — it goes under, at the size of one. -->
-  <div class="headline${hasPing ? '' : ' none'}">${hasPing ? t.ping : '—'}<em>${hasPing ? 'ms' : 'no ping'}</em></div>
-  <div class="hcap">${esc(bytes(t.totalBytes || 0))}${t.uptime ? ` · up ${esc(t.uptime)}` : ''}</div>
+  <div class="headline${hasPing ? '' : ' none'}">${headlineHTML(t)}</div>
+  <div class="hcap">${hcapHTML(t)}</div>
 
-  <div class="lines">
-    <span class="ip">${esc(ip || '—')}</span><span class="sep"></span>
+  <div class="qual">${qualHTML(t)}</div>
+
+  <div class="lines">${endsHTML(t, ip)}<span class="sep"></span>
     <span class="pt">${/^(ip6)?gre$/i.test(t.carrier || '') ? 'GRE' : `port ${esc(port || t.tunnelPort || '—')}`}</span>
   </div>
 </div>
@@ -287,7 +305,7 @@ ${field(t, idx)}
 </div>
 
 <div class="foot">
-  <span class="tot"><i>↓</i>${esc(bytes(t.inBytes || 0))}<i>↑</i>${esc(bytes(t.outBytes || 0))}</span>
+  <span class="tot">${totHTML(t)}</span>
   <span class="sp2"></span>
   <button class="btn" data-act="edit"   title="Edit">${BTN.edit}</button>
   <button class="btn" data-act="logs"   title="Logs">${BTN.logs}</button>
@@ -305,6 +323,10 @@ ${st ? `<div class="permenu">
   <button data-do="start"><span>${svg('play')}</span>Start</button>
   <button data-do="stop"><span>${svg('stop')}</span>Stop</button>
   <button data-do="restart"><span>${svg('restart')}</span>Restart</button>
+  ${canAddPort(t) ? `<button data-do="addport"><span>${svg('plus')}</span>Add port…</button>` : ''}
+  ${t.peerAuthable ? `<button data-do="peerauth"><span>${svg('link')}</span>Strict peer auth: ${t.peerAuth ? 'on' : 'off'}…</button>` : ''}
+  ${canChangeIran(t) ? `<button data-do="iranaddr"><span>${svg('link')}</span>Change Iran address…</button>
+  <button data-do="backupaddr"><span>${svg('plus')}</span>Add backup Iran address…</button>` : ''}
   <div class="sep2"></div>
   <!-- Offered only while the other end is unknown. Everything the fleet does
        for a tunnel is gated on knowing where that end lives, and a tunnel not
@@ -336,8 +358,8 @@ function updateSpark(el, t, idx) {
   if (!svg) return;
   const id = svg.querySelector('linearGradient')?.id || ('L' + idx);
   const defs = svg.querySelector('defs');
-  svg.innerHTML = (defs ? defs.outerHTML : '') +
-    chartSVG(series, cardView.get(t.name) || 'curve', id);
+  setHTML(svg, (defs ? defs.outerHTML : '') +
+    chartSVG(series, cardView.get(t.name) || 'curve', id));
   paintTrend(el, t);
 }
 
@@ -363,13 +385,13 @@ function paintTrend(el, t) {
   const tr = el.querySelector('.trend');
   if (tr) {
     const flat = Math.abs(st.pct) < NEUTRAL_PCT;
-    tr.innerHTML = (flat ? TREND.flat : st.net >= 0 ? TREND.up : TREND.down) +
-                   trendText(st, periodOf(t.name).unit);
+    setHTML(tr, (flat ? TREND.flat : st.net >= 0 ? TREND.up : TREND.down) +
+                trendText(st, periodOf(t.name).unit));
   }
   const lbl = el.querySelector('[data-per-open]');
   if (lbl) {
     const p = periodOf(t.name);
-    lbl.innerHTML = esc(p.label) + (periodReady(t) ? '' : ' ·') + CHEV;
+    setHTML(lbl, esc(p.label) + (periodReady(t) ? '' : ' ·') + CHEV);
   }
 }
 
@@ -399,21 +421,89 @@ function quotaMeter(t) {
   <button class="qm-ed" data-act="quota" title="${lim ? 'Change the traffic limit' : 'Set a traffic limit'}">${PEN}</button>`;
 }
 
-/* What a card draws, minus the chart.
+/* What decides a card's shape: what is there to draw, not the figures in it.
  *
- * The chart is left out on purpose. Its points change on every poll, so a
- * signature that included them would never match and the card would be rebuilt
- * every few seconds — which is the fault this exists to stop. The line is
- * updated in place instead; see paint.
+ * The figures and the chart are left out on purpose. Bytes, uptime, ping and
+ * the chart's points move on nearly every poll, so a signature holding them
+ * never matched and every card was rebuilt every few seconds: thousands of
+ * elements and every entrance animation again, enough to hang a phone's
+ * browser with a dozen tunnels (#129). They are written into the card that is
+ * already there instead; see updateFigures and updateSpark.
  */
 function cardSig(t) {
   return JSON.stringify([
     t.state, t.serviceDown, t.unrunnable, t.role, t.direction, t.transport, t.carrier, t.addr, t.ports,
-    t.ping, t.uptime, t.bytesIn, t.bytesOut, t.bytesTotal, t.country, t.peerCountry,
-    t.peerLocation, t.peerISP, t.botRelay, t.botRelayPort, t.tunnelPort,
-    t.kcpLossPercent, t.pool, t.preset, t.certType, t.certDomain, t.certExpiry,
+    t.ping !== undefined && t.ping >= 0, t.kcpLossPercent > 2, seriesOf(t).length >= 2,
+    t.country, t.peerCountry, t.peerLocation, t.peerISP, t.botRelay, t.botRelayPort, t.tunnelPort,
+    t.preset, t.certType, t.certDomain, t.certExpiry,
     t.maxConnections, t.bandwidthMbps, t.quotaLimit, t.quotaHit, t.quotaSettable,
   ]);
+}
+
+/* Markup is written only when it differs from what was last written there. */
+const drawn = new WeakMap();
+function setHTML(el, html) {
+  if (!el || drawn.get(el) === html) return;
+  drawn.set(el, html);
+  el.innerHTML = html;
+}
+
+function headlineHTML(t) {
+  const hasPing = t.ping !== undefined && t.ping >= 0;
+  return `${hasPing ? t.ping : '—'}<em>${hasPing ? 'ms' : 'no ping'}</em>`;
+}
+/* How steady the path is, from the recent probes of the far end: absent until
+   there are enough answers, never a zero standing in for "not measured". */
+/* host and port of "1.2.3.4:443" or "[2a01::1]:443" — split at the last colon,
+   since an IPv6 address is full of them. */
+function splitAddr(addr) {
+  const a = String(addr || '');
+  const i = a.lastIndexOf(':');
+  if (i < 0 || (a.includes(']') && a.lastIndexOf(']') > i)) return [a.replace(/[[\]]/g, ''), ''];
+  return [a.slice(0, i).replace(/[[\]]/g, ''), a.slice(i + 1)];
+}
+
+function qualHTML(t) {
+  const bits = [];
+  if (typeof t.jitterMs === 'number') bits.push(`<span>jitter <b>${t.jitterMs < 10 ? t.jitterMs.toFixed(1) : Math.round(t.jitterMs)}</b> ms</span>`);
+  if (typeof t.lossPct === 'number') bits.push(`<span class="${t.lossPct > 2 ? 'bad' : ''}">loss <b>${t.lossPct < 10 ? t.lossPct.toFixed(1) : Math.round(t.lossPct)}</b>%</span>`);
+  const r = t.resent;
+  if (r && typeof r.percent === 'number') {
+    const pct = r.percent < 10 ? r.percent.toFixed(2) : r.percent.toFixed(1);
+    const vol = r.bytes ? ` · ${esc(bytes(r.bytes))}` : '';
+    const why = r.source === 'kcp'
+      ? 'Segments KCP had to send again or gave up on, of all it sent.'
+      : 'Segments this tunnel\u2019s connections had to send again, of all they sent, since it was first watched. A resend means the segment or its acknowledgement did not arrive in time.';
+    bits.push(`<span class="${r.percent > 2 ? 'bad' : ''}" title="${esc(why)}">resent <b>${pct}</b>%${vol}</span>`);
+  }
+  return bits.join('<i>·</i>');
+}
+
+/* Both ends, each under its own name. The older field is what is left when the
+   server could not tell either end. */
+function endsHTML(t, fallbackIP) {
+  const parts = [];
+  if (t.iranIP) parts.push(`<span class="ip"><em>Iran</em> ${esc(t.iranIP)}</span>`);
+  if (t.kharejIP) parts.push(`<span class="ip"><em>Kharej</em> ${esc(t.kharejIP)}</span>`);
+  if (!parts.length) parts.push(`<span class="ip">${esc(fallbackIP || '—')}</span>`);
+  return parts.join('<span class="sep"></span>');
+}
+const hcapHTML = t => `${esc(bytes(t.totalBytes || 0))}${t.uptime ? ` · up ${esc(t.uptime)}` : ''}`;
+const totHTML = t => `<i>↓</i>${esc(bytes(t.inBytes || 0))}<i>↑</i>${esc(bytes(t.outBytes || 0))}`;
+
+function updateFigures(el, t) {
+  setHTML(el.querySelector('.headline'), headlineHTML(t));
+  setHTML(el.querySelector('.hcap'), hcapHTML(t));
+  setHTML(el.querySelector('.qual'), qualHTML(t));
+  setHTML(el.querySelector('.lines'), `${endsHTML(t, splitAddr(t.addr)[0])}<span class="sep"></span>${el.querySelector('.lines .pt')?.outerHTML || ''}`);
+  setHTML(el.querySelector('.tot'), totHTML(t));
+  if (!t.quotaSettable) return;
+  const meter = el.querySelector('.mfoot .qm');
+  if (!meter) return;
+  const box = document.createElement('div');
+  box.innerHTML = quotaMeter(t);
+  const fresh = box.querySelector('.qm');
+  if (meter.outerHTML !== fresh.outerHTML) meter.replaceWith(fresh);
 }
 
 export function dashboard(ctx) {
@@ -424,6 +514,7 @@ export function dashboard(ctx) {
       <h2>Tunnels</h2>
       <span class="cnt" id="tCount">0</span>
       <span class="sp"></span>
+      <button class="sb" data-act="pingall" title="Latency and loss to every tunnel's far end">Ping all</button>
       <button class="sb" data-act="restartall">Restart all</button>
       <button class="sb primary" data-act="add">Add tunnel</button>
     </div>
@@ -476,6 +567,7 @@ export function dashboard(ctx) {
         if (at ? h.el.previousElementSibling !== at : grid.firstElementChild !== h.el) {
           if (at) at.after(h.el); else grid.prepend(h.el);
         }
+        updateFigures(h.el, t);
         updateSpark(h.el, t, i);
       }
       at = h.el;
@@ -549,6 +641,7 @@ export function dashboard(ctx) {
          tunnel, and measuring the path is the Connection Test section's job.
          Its screen is still reachable from the metrics dialog. */
       case 'add':    go('/add'); break;
+      case 'pingall': await pingAll(btn); break;
       case 'restartall': {
         if (!await confirmBox({
           title: 'Restart every tunnel?',
@@ -573,6 +666,10 @@ export function dashboard(ctx) {
     const action = btn.dataset.do;
     cardEl.querySelector('.card-more').classList.remove('on');
 
+    if (action === 'addport') { await addPort(name); return; }
+    if (action === 'peerauth') { await togglePeerAuth(name); return; }
+    if (action === 'iranaddr') { await changeIranAddress(name); return; }
+    if (action === 'backupaddr') { await addBackupIranAddress(name); return; }
     if (action === 'share') { go(`/t/${encodeURIComponent(name)}/share`); return; }
     if (action === 'adopt') { await linkToServer(name); store.refresh(); return; }
     if (action === 'unlink') {
@@ -642,6 +739,118 @@ export function dashboard(ctx) {
     cardEl.style.opacity = '';
     store.refresh();
   });
+
+  /* The quick way to forward one more port: ask for it, keep the rest of the
+     list as it is, and let the tunnel's own edit do the write and the restart —
+     the same call the Edit dialog makes. */
+  async function addPort(name) {
+    const t = store.tunnel(name);
+    if (!t) return;
+    const text = await askBox({
+      title: `Add a port to <q>${esc(name)}</q>`,
+      body: 'Users connect to this port on this server. Use 8443 to send it to the same port on the other end, or 8443=127.0.0.1:80 to send it elsewhere.',
+      label: 'Port', placeholder: '8443', go: 'Add port',
+      check: v => addPorts(v, t.ports).error,
+    });
+    if (text === null) return;
+    const r = addPorts(text, t.ports);
+    if (r.error) { toast(r.error, true); return; }
+    toast('Adding the port — the tunnel restarts once…');
+    try {
+      await api.tunnelEdit({ name, ports: r.list });
+      toast(r.added.length === 1 ? `Port ${r.added[0].split('=')[0]} is forwarded.` : `${r.added.length} ports are forwarded.`);
+    } catch (e) { oops(e); }
+    store.refresh();
+  }
+
+  /* Moving the tunnel to another Iran server: only the host changes, the tunnel
+     keeps its port, and the edit does the write and the one restart. */
+  async function changeIranAddress(name) {
+    const t = store.tunnel(name);
+    if (!t) return;
+    const text = await askBox({
+      title: `Change the Iran address of <q>${esc(name)}</q>`,
+      body: `This tunnel dials ${esc(t.addr)}. Type the new IP or hostname of the Iran server. The port stays as it is, and the tunnel restarts once. The Iran end must already listen on the new address.`,
+      label: 'Iran address', placeholder: '203.0.113.9', go: 'Change address',
+      check: v => newIranAddress(v, t.addr).error,
+    });
+    if (text === null) return;
+    const r = newIranAddress(text, t.addr);
+    if (r.error) { toast(r.error, true); return; }
+    toast('Changing the address — the tunnel restarts once…');
+    try {
+      await api.tunnelEdit({ name, serverAddr: r.host });
+      toast(`The tunnel now dials ${r.host}.`);
+    } catch (e) { oops(e); }
+    store.refresh();
+  }
+
+  /* A second way to reach the Iran end, kept for when the first stops answering.
+     The connection block is sent whole, as the Edit form sends it, so what else
+     is in it (a proxy, a pinned interface) is written back as it was. */
+  async function addBackupIranAddress(name) {
+    const t = store.tunnel(name);
+    if (!t) return;
+    const have = t.fallbackAddrs || [];
+    const text = await askBox({
+      title: `Add a backup Iran address to <q>${esc(name)}</q>`,
+      body: `Tried in turn if ${esc(t.addr)} stops answering. A bare IP or hostname uses the tunnel's port; write 203.0.113.9:5555 for another one.`,
+      label: 'Backup address', placeholder: '203.0.113.9', go: 'Add address',
+      check: v => addBackupAddress(v, t.addr, have).error,
+    });
+    if (text === null) return;
+    const r = addBackupAddress(text, t.addr, have);
+    if (r.error) { toast(r.error, true); return; }
+    toast('Adding the address — the tunnel restarts once…');
+    try {
+      const cur = await api.tunnelSettings(name);
+      const conn = { ...(cur.conn || {}), fallbackAddrs: r.list };
+      await api.tunnelEdit({ name, conn });
+      toast(`${r.value} is now a backup.`);
+    } catch (e) { oops(e); }
+    store.refresh();
+  }
+
+  /* Strict peer authentication, either end. The connection block is sent whole,
+     as the Edit form sends it, with only this switch changed. */
+  async function togglePeerAuth(name) {
+    const t = store.tunnel(name);
+    if (!t) return;
+    const on = !!t.peerAuth;
+    if (!await confirmBox(peerAuthPrompt(esc(name), on))) return;
+    toast('Changing it — the tunnel restarts once…');
+    try {
+      const cur = await api.tunnelSettings(name);
+      await api.tunnelEdit({ name, conn: { ...(cur.conn || {}), peerAuth: !on } });
+      toast(`Strict peer authentication is ${on ? 'off' : 'on'}.`);
+    } catch (e) { oops(e); }
+    store.refresh();
+  }
+
+  /* The path to every tunnel's far end, measured in the background (about ten
+     seconds a distinct server) and read back until it is done. Shown as the
+     list the menu prints; Ping again measures afresh. */
+  async function pingAll(btn) {
+    for (;;) {
+      btn.disabled = true;
+      toast('Measuring every tunnel — this takes a little while…');
+      let v;
+      try {
+        await api.pingAllStart().catch(e => { if (!/already running/.test(String(e.message || e))) throw e; });
+        do {
+          await new Promise(r => setTimeout(r, 1500));
+          v = await api.pingAll();
+        } while (v.busy && document.body.contains(btn));
+      } catch (e) { oops(e); btn.disabled = false; return; }
+      btn.disabled = false;
+      if (!document.body.contains(btn)) return;
+      const again = await confirmBox({
+        title: 'Ping all', body: pingSummary(v), go: 'Ping again', icon: 'logs',
+        lines: (v.rows || []).map(pingLine),
+      });
+      if (!again) return;
+    }
+  }
 
   const closeSheets = () =>
     view.querySelectorAll('.card-more.on,.permenu.on').forEach(s => s.classList.remove('on'));

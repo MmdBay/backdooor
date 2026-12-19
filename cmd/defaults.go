@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/backpack/backpack/config"
@@ -210,7 +212,7 @@ func warnIgnoredProxyProtocol(cfg *config.Config) {
 	}
 	switch cfg.Server.Transport {
 	case config.WS, config.WSS, config.UDP:
-		logger.Warnf("proxy_protocol has no effect on the %s transport and is ignored: use tcp, tcpmux, stealth, kcp, pck, quic, wsmux or wssmux to pass the client's address to the service", cfg.Server.Transport)
+		logger.Warnf("proxy_protocol has no effect on the %s transport and is ignored: use tcp, tcpmux, stealth, kcp, pck, xdi, quic, wsmux or wssmux to pass the client's address to the service", cfg.Server.Transport)
 	}
 }
 
@@ -234,6 +236,10 @@ func validateConfig(cfg *config.Config) error {
 		checkGRE,
 		checkFallbackChain,
 		checkPeerAuth,
+		checkDefaultToken,
+		checkPortProtocol,
+		checkEncryption,
+		checkSpeed,
 		// Last: the specific checks above explain a refusal better than the
 		// engine's own validation of the same field would.
 		checkEngine,
@@ -245,15 +251,128 @@ func validateConfig(cfg *config.Config) error {
 	return nil
 }
 
+// checkDefaultToken refuses wss and wssmux on the built-in token. These face
+// the internet as a web server, and the token is in the public source, so
+// anybody could claim such a tunnel.
+func checkDefaultToken(cfg *config.Config) error {
+	for _, side := range []struct {
+		name, addr, token string
+		tr                config.TransportType
+	}{
+		{"server", cfg.Server.BindAddr, cfg.Server.Token, cfg.Server.Transport},
+		{"client", cfg.Client.RemoteAddr, cfg.Client.Token, cfg.Client.Transport},
+	} {
+		if side.addr == "" || (side.tr != config.WSS && side.tr != config.WSSMUX) {
+			continue
+		}
+		if side.token == "" || side.token == defaultToken {
+			return fmt.Errorf("[%s] token: %s needs a token of your own — the built-in default is public. Set the same long random token on both ends", side.name, side.tr)
+		}
+	}
+	return nil
+}
+
+// managedCarrier names the managed HTTPS helper a side runs, or "" for none.
+func managedCarrier(naive, xray, vision bool) string {
+	switch {
+	case vision:
+		return "Vision"
+	case xray:
+		return "XHTTP"
+	case naive:
+		return "Native"
+	}
+	return ""
+}
+
+// checkEncryption refuses an encryption the transport does not carry, rather
+// than starting a tunnel that silently runs without it.
+func checkEncryption(cfg *config.Config) error {
+	for _, side := range []struct {
+		name    string
+		tr      config.TransportType
+		enc     config.EncryptionConfig
+		carrier string // the managed HTTPS helper's name, "" for none
+		addr    string // the tunnel's address, whose port Chameleon's list is against
+	}{
+		{"server", cfg.Server.Transport, cfg.Server.EncryptionConfig,
+			managedCarrier(cfg.Server.Naive.Enabled(), cfg.Server.Xray.Enabled(), cfg.Server.Xray.Vision()), cfg.Server.BindAddr},
+		{"client", cfg.Client.Transport, cfg.Client.EncryptionConfig,
+			managedCarrier(cfg.Client.Naive.Enabled(), cfg.Client.Xray.Enabled(), cfg.Client.Xray.Vision()), cfg.Client.RemoteAddr},
+	} {
+		mode := side.enc.EncryptionMode()
+		if !config.ValidEncryption(side.enc.Encryption) {
+			return fmt.Errorf("[%s] encryption = %q: use one of %q", side.name, side.enc.Encryption,
+				[]string{config.EncNone, config.EncStealth, config.EncStealthPlus, config.EncShadow, config.EncScrap, config.EncSudoku, config.EncLedger, config.EncTide, config.EncChameleon})
+		}
+		if side.carrier != "" {
+			// A managed HTTPS helper carries stealth or stealth+ inside it.
+			switch {
+			case side.enc.Splash:
+				return fmt.Errorf("[%s] splash = true: %s takes no splash — leave it out", side.name, side.carrier)
+			case !slices.Contains(config.ManagedEncryptionModes, mode):
+				return fmt.Errorf("[%s] encryption = %q: %s carries %q", side.name, mode, side.carrier, config.ManagedEncryptionModes)
+			}
+			continue
+		}
+		if !config.EncryptionAllowed(side.tr, mode) {
+			if modes := config.EncryptionModes(side.tr); modes != nil {
+				return fmt.Errorf("[%s] encryption = %q: the %s transport carries %q", side.name, mode, side.tr, modes)
+			}
+			return fmt.Errorf("[%s] encryption = %q: only tcp, tcpmux, ws, wss, wsmux and wssmux take an encryption", side.name, mode)
+		}
+		if mode == config.EncChameleon {
+			if _, err := config.ChameleonCovers(side.enc.Chameleon, addrPortNumber(side.addr)); err != nil {
+				return fmt.Errorf("[%s] %v", side.name, err)
+			}
+		}
+		if side.enc.Splash && !config.SplashAllowed(side.tr, mode) {
+			return fmt.Errorf("[%s] splash = true: padding in the clear hides nothing — use wss/wssmux or set an encryption", side.name)
+		}
+	}
+	return nil
+}
+
+// checkSpeed refuses a speed the tunnel does not carry, rather than starting
+// one that silently runs without it.
+func checkSpeed(cfg *config.Config) error {
+	for _, side := range []struct {
+		name    string
+		tr      config.TransportType
+		speed   config.SpeedConfig
+		enc     config.EncryptionConfig
+		managed bool
+	}{
+		{"server", cfg.Server.Transport, cfg.Server.SpeedConfig, cfg.Server.EncryptionConfig, cfg.Server.Naive.Enabled() || cfg.Server.Xray.Enabled()},
+		{"client", cfg.Client.Transport, cfg.Client.SpeedConfig, cfg.Client.EncryptionConfig, cfg.Client.Naive.Enabled() || cfg.Client.Xray.Enabled()},
+	} {
+		if err := config.CheckSpeed(side.speed, side.tr, side.enc.EncryptionMode(), side.managed); err != nil {
+			return fmt.Errorf("[%s] %v", side.name, err)
+		}
+	}
+	return nil
+}
+
+// checkPortProtocol refuses a port_protocol that is not one. Every reverse
+// transport forwards all three: the plain engine's mux and websocket ones carry
+// UDP too since it was added to them.
+func checkPortProtocol(cfg *config.Config) error {
+	s := cfg.Server
+	if !config.ValidPortProtocol(s.PortProtocol) {
+		return fmt.Errorf("port_protocol = %q: use \"tcp\", \"udp\" or \"both\"", s.PortProtocol)
+	}
+	return nil
+}
+
 func checkNaive(cfg *config.Config) error {
 	if !cfg.Client.Naive.Enabled() && !cfg.Server.Naive.Enabled() {
 		return nil
 	}
 	if runtime.GOOS != "linux" {
-		return fmt.Errorf("the experimental managed Naive integration currently supports Linux only")
+		return fmt.Errorf("the experimental managed Native integration currently supports Linux only")
 	}
 	if err := naive.Validate(cfg); err != nil {
-		return fmt.Errorf("Naive configuration: %w", err)
+		return fmt.Errorf("Native configuration: %w", err)
 	}
 	return nil
 }
@@ -507,14 +626,9 @@ func checkSpoofCarrier(sc config.SpoofConfig, listening bool, peerReal string) e
 	// on the download path. The carrier drops exactly those with a targeted
 	// iptables rule (matched on the tunnel's ICMP identifier), so no operator
 	// action is needed and — unlike the old global switch — ICMP arriving on the
-	// tunnel itself is untouched. Noted only so the behaviour is not a surprise.
-	if up == "icmp" || down == "icmp" {
-		if _, err := exec.LookPath("iptables"); err != nil {
-			logger.Warn("spoof_profile icmp: iptables was not found, so the kernel's automatic replies to the forged echo requests cannot be dropped. The tunnel still works; it just wastes some uplink answering pings it never sent. Install iptables to silence them.")
-		} else {
-			logger.Info("spoof_profile icmp: the kernel's automatic replies to the carrier's echo requests are dropped by a targeted iptables rule while the tunnel runs; ICMP on the tunnel itself is unaffected.")
-		}
-	}
+	// tunnel itself is untouched. Whether that rule is really in place, and why
+	// not when it is not, depends on this host's iptables and fwmark rules, so
+	// the carrier itself says so in the tunnel log when it opens.
 	// The icmpv6 profile carries ICMPv6 echo messages (type 128) inside IPv4
 	// packets with protocol 58 — useful where a firewall clamps down on ICMP and
 	// UDP but leaves proto 58 open. The kernel does not answer proto-58-in-IPv4,
@@ -655,7 +769,7 @@ func transportIgnoresOutbound(t config.TransportType) bool {
 // the server, and the answer is 2 whenever both ends are new enough to be
 // asked — so the setting will be applied unless the peer is too old, which is
 // reported on the control channel instead.
-const unusedStreamBufferWarning = "mux_streambuffer has no effect while mux_version is pinned to 1: smux only applies a per-stream window on version 2. Remove mux_version to let the two ends agree on it, or set it to 2 on both."
+const unusedStreamBufferWarning = "mux_streambuffer has no effect while mux_version is pinned to 1: smux only applies a per-stream window on version 2. Set mux_version = 2 on both servers to use it."
 
 func warnUnusedStreamBuffer(cfg *config.Config) {
 	if cfg.Server.MaxStreamBuffer > 0 && cfg.Server.MuxVersion == 1 && cfg.Server.BindAddr != "" {
@@ -664,4 +778,14 @@ func warnUnusedStreamBuffer(cfg *config.Config) {
 	if cfg.Client.MaxStreamBuffer > 0 && cfg.Client.MuxVersion == 1 && cfg.Client.RemoteAddr != "" {
 		logger.Warn(unusedStreamBufferWarning)
 	}
+}
+
+// addrPortNumber is the port of a host:port, or 0.
+func addrPortNumber(addr string) int {
+	_, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(p)
+	return n
 }

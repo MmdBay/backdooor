@@ -32,8 +32,18 @@ var ctTransportNames = map[string]string{
 	"tcp": "TCP", "tcpmux": "TCP MUX", "stealth": "Stealth", "pck": "PCK",
 	"ws": "WS", "wss": "WSS", "wsmux": "WS MUX", "wssmux": "WSS MUX",
 	"kcp": "KCP FEC", "quic": "QUIC", "udp": "UDP", "xdi": "xDi", ctXdiFEC: "xDi + FEC", "sni": "SNI", "gre": "GRE",
-	"naive": "Naive / HTTP2", "xhttp": "XHTTP / TLS", "reality": "REALITY / Vision",
+	"awg": "AmneziaWG", "kernel-fou-gre": "Kernel FOU-GRE", "kernel-gue-ipip": "Kernel GUE-IPIP", "kernel-ipip": "Kernel IPIP", "kernel-sit": "Kernel SIT", "kernel-xgre": "Kernel xGRE",
+	"naive": "Native", "xhttp": "XHTTP", "vision": "Vision", "sudoku": "Sudoku", "ledger": "Ledger", "tide": "Tide", "chameleon": "Chameleon", ctStripe: "TCP MUX + Stripe",
 	ctSpoofToKharej: "Iran→Kharej", ctSpoofToIran: "Kharej→Iran",
+}
+
+// ctNameOf is ctName for a row of the given kind: the reverse xdi is xDiRvs,
+// as the setup menu calls it, and the direct carrier stays xDi.
+func ctNameOf(kind, tr string) string {
+	if kind == "reverse" && tr == "xdi" {
+		return "xDiRvs"
+	}
+	return ctName(tr)
 }
 
 func ctName(tr string) string {
@@ -87,7 +97,7 @@ func ctRow(r ConnTestResult) string {
 	if r.Status == ctTesting {
 		done = r.Tried
 	}
-	return fmt.Sprintf(ctRowFormat, ctEmoji(r.Status), ctKind(r.Kind), ctName(r.Transport),
+	return fmt.Sprintf(ctRowFormat, ctEmoji(r.Status), ctKind(r.Kind), ctNameOf(r.Kind, r.Transport),
 		ctStatusLabel(r), fmt.Sprintf("%d/%d", done, total), ctBar(float64(done)/float64(total)))
 }
 
@@ -129,6 +139,11 @@ func ConnTestTable(results []ConnTestResult) string {
 			} else if r.OK > 0 && r.Kind != "spoof" {
 				rtt = "<1ms"
 			}
+			if r.Gaming {
+				// No speed test ran. What a game feels instead: the swing
+				// around the average, the worst echo, and what was lost.
+				speed = fmt.Sprintf("±%dms jitter · worst %dms · %.1f%% lost", r.JitterMs, r.WorstMs, r.LossPct)
+			}
 			// The most it carried leads; the sustained rate follows.
 			if r.Mbps > 0 {
 				speed = fmt.Sprintf("%.1f Mbps", r.Mbps)
@@ -140,7 +155,7 @@ func ConnTestTable(results []ConnTestResult) string {
 						max(r.PeakMbps, r.Mbps), max(r.UploadPeakMbps, r.UploadMbps), r.Mbps, r.UploadMbps)
 				}
 			}
-			fmt.Fprintf(&b, "%s %-26s %-7s %s\n", ctEmoji(ctOK), ctKind(r.Kind)+" "+ctName(r.Transport), rtt, speed)
+			fmt.Fprintf(&b, "%s %-26s %-7s %s\n", ctEmoji(ctOK), ctKind(r.Kind)+" "+ctNameOf(r.Kind, r.Transport), rtt, speed)
 		}
 	}
 	if steady == 0 {
@@ -152,7 +167,7 @@ func ConnTestTable(results []ConnTestResult) string {
 	var notes []string
 	for _, r := range results {
 		if r.Detail != "" && r.Status != ctOK {
-			notes = append(notes, fmt.Sprintf("%s %s %s: %s", ctEmoji(r.Status), ctKind(r.Kind), ctName(r.Transport), r.Detail))
+			notes = append(notes, fmt.Sprintf("%s %s %s: %s", ctEmoji(r.Status), ctKind(r.Kind), ctNameOf(r.Kind, r.Transport), r.Detail))
 		}
 	}
 	if len(notes) > 0 {
@@ -205,7 +220,7 @@ func ctGroups(results []ConnTestResult) [][]ConnTestResult {
 			unstable = append(unstable, r)
 		}
 	}
-	sort.SliceStable(ok, func(i, j int) bool { return ok[i].Mbps > ok[j].Mbps })
+	sort.SliceStable(ok, func(i, j int) bool { return ctFaster(ok[i], ok[j]) })
 	sort.SliceStable(unstable, func(i, j int) bool { return unstable[i].OK > unstable[j].OK })
 	var out [][]ConnTestResult
 	for _, g := range [][]ConnTestResult{ok, unstable, downReverse, downDirect, downSpoof, skipped} {

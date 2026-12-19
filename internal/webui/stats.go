@@ -35,15 +35,31 @@ type TunnelInfo struct {
 	// has to learn about every new tunnel kind, and the place nobody remembers
 	// to update. "l3/pck" on a card was the symptom: an internal name, leaking
 	// out because there was one field where there are two facts.
-	Direction    string `json:"direction"`
-	Carrier      string `json:"carrier"`
-	Addr         string `json:"addr"`
-	Ports        string `json:"ports"`
-	State        string `json:"state"`
-	Ping         int    `json:"ping"` // milliseconds, -1 = n/a
-	PeerLocation string `json:"peerLocation"`
-	PeerISP      string `json:"peerISP"`
-	BotRelay     bool   `json:"botRelay"` // has a hidden port used for the Telegram relay
+	Direction string `json:"direction"`
+	Carrier   string `json:"carrier"`
+	Addr      string `json:"addr"`
+	Ports     string `json:"ports"`
+	State     string `json:"state"`
+	Ping      int    `json:"ping"` // milliseconds, -1 = n/a
+	// JitterMs and LossPct are read from the recent probes of the far end —
+	// how much the round trip moves, and how many probes got no answer — so
+	// they say how steady the path is, not what the tunnel's own traffic lost.
+	// Absent until there are enough answers, and on a path with no probe.
+	// IranIP and KharejIP are the two ends' addresses, whichever end this
+	// server is: its own and the far end's, put on the side they belong to.
+	// Either is empty when it cannot be told yet.
+	IranIP   string `json:"iranIP,omitempty"`
+	KharejIP string `json:"kharejIP,omitempty"`
+	remote   string // the far end's address as the probes saw it
+	// Resent is what the tunnel's own TCP connections had to send again over
+	// its life: the nearest a server can read to packets lost on the path. For
+	// a KCP tunnel it is KCP's own count. Nil until enough has been sent.
+	Resent       *Resent  `json:"resent,omitempty"`
+	JitterMs     *float64 `json:"jitterMs,omitempty"`
+	LossPct      *float64 `json:"lossPct,omitempty"`
+	PeerLocation string   `json:"peerLocation"`
+	PeerISP      string   `json:"peerISP"`
+	BotRelay     bool     `json:"botRelay"` // has a hidden port used for the Telegram relay
 	// BotRelayPort is the loopback port that relay listens on. It is shown on
 	// its own, under its own name, rather than as the raw mapping: the mapping
 	// reads like something the operator set up and can therefore tidy away,
@@ -120,6 +136,10 @@ type TunnelInfo struct {
 	ProxyProtocol  bool     `json:"proxyProtocol,omitempty"`
 	LoadBalance    bool     `json:"loadBalance,omitempty"`
 	FallbackAddrs  []string `json:"fallbackAddrs,omitempty"`
+	// PeerAuth is strict peer authentication on this end; PeerAuthable says the
+	// transport has the handshake it needs, so the card knows to offer it.
+	PeerAuth     bool `json:"peerAuth,omitempty"`
+	PeerAuthable bool `json:"peerAuthable,omitempty"`
 	// CertType is "letsencrypt" or "self-signed", only for wss/wssmux servers.
 	CertDomain string `json:"certDomain,omitempty"`
 	CertType   string `json:"certType,omitempty"`
@@ -214,6 +234,12 @@ func gatherTunnels(run node.Runner) []TunnelInfo {
 // tunnelInfo is one tunnel's card: what its config says, what its snapshot
 // says, and what can be learned about the far end from here.
 func tunnelInfo(t manage.Tunnel, h manage.Health, peersByPort map[string][]peerConn, run node.Runner) TunnelInfo {
+	// An HTTPS carrier's far end is on its helper's public address; Addr is
+	// the loopback target between the helper and the engine, where the only
+	// peer is the helper itself and nothing can be pinged or located.
+	if t.Public != "" {
+		t.Addr = t.Public
+	}
 	// One read serves both the peer fallback and the traffic fields.
 	snap, snapErr := metrics.Read(app.ConfigDir, t.Name)
 	ports, relayPort, bot := splitBotRelay(t.Ports, "")
@@ -265,6 +291,8 @@ func tunnelInfo(t manage.Tunnel, h manage.Health, peersByPort map[string][]peerC
 		info.QuotaHit = q.Reached(info.TotalBytes)
 	}
 	fillConfig(&info, t)
+	fillEndpoints(&info, t)
+	info.Resent = resentOf(t, snap, snapErr)
 	return info
 }
 
@@ -290,11 +318,18 @@ func observeInbound(info *TunnelInfo, t manage.Tunnel, th manage.Health, peersBy
 	}
 	if len(peers) > 0 {
 		p := peers[0]
+		info.remote = p.IP
 		// Prefer the kernel-measured RTT of the live tunnel socket
 		// (works even where ICMP is blocked); fall back to ping.
 		info.Ping = p.RTT
 		if info.Ping < 0 {
 			info.Ping = icmpPingCached(p.IP)
+			info.setQuality(probeQuality(icmpProbeKey(p.IP)))
+		} else if p.RTTVar >= 0 {
+			// The kernel's own variation on the live socket; it has no loss
+			// figure to give, and a probe would add a connection to the tunnel.
+			j := p.RTTVar
+			info.JitterMs = &j
 		}
 		locate(info, p.IP)
 	}
@@ -312,18 +347,32 @@ func observeOutbound(info *TunnelInfo, t manage.Tunnel, th manage.Health, pair m
 	datagram := manage.IsDatagram(t.Transport)
 	if resolvable {
 		ip := resolveIPCached(h)
+		info.remote = ip
+		if ip == "" {
+			info.remote = h
+		}
 		// A TCP probe is only meaningful for the TCP-based transports.
 		// KCP and UDP listen on a UDP port, so a TCP connect there
 		// always fails — using its result for ping (or worse, for
 		// liveness) reports a working datagram tunnel as dead, with no
 		// ping. ICMP is the only probe left for those, and it is
 		// best-effort: many routes drop it while carrying the tunnel.
-		if datagram {
+		switch {
+		case datagram:
 			if ip != "" {
 				info.Ping = icmpPingCached(ip)
+				info.setQuality(probeQuality(icmpProbeKey(ip)))
 			}
-		} else {
+		case t.Public != "" && ip != "":
+			// An HTTPS carrier: its helper's own connections to the server,
+			// and a probe connection only when it holds none.
+			if info.Ping = dialedRTT(ip, port); info.Ping < 0 {
+				info.Ping = tcpPingCached(h, port)
+				info.setQuality(probeQuality(tcpProbeKey(h, port)))
+			}
+		default:
 			info.Ping = tcpPingCached(h, port)
+			info.setQuality(probeQuality(tcpProbeKey(h, port)))
 		}
 		if ip != "" {
 			locate(info, ip)
@@ -513,6 +562,7 @@ func fillConfig(info *TunnelInfo, t manage.Tunnel) {
 		info.MaxConnections = sc.MaxConnections
 		info.BandwidthMbps = sc.BandwidthMbps
 		info.ProxyProtocol = sc.ProxyProtocol
+		info.PeerAuth = sc.PeerAuth == "required"
 		if sc.Transport == config.WSS || sc.Transport == config.WSSMUX {
 			if sc.ACMEDomain != "" {
 				info.CertType, info.CertDomain = "letsencrypt", sc.ACMEDomain
@@ -528,7 +578,9 @@ func fillConfig(info *TunnelInfo, t manage.Tunnel) {
 		info.Preset = manage.PresetValueLabel(cc.Preset)
 		info.LoadBalance = cc.LoadBalance
 		info.FallbackAddrs = cc.FallbackAddrs
+		info.PeerAuth = cc.PeerAuth == "required"
 	}
+	info.PeerAuthable = manage.SupportsPeerAuth(string(t.Transport))
 }
 
 // --- geo lookup with cache --------------------------------------------------
@@ -567,4 +619,81 @@ func fillDirectConfig(info *TunnelInfo, cfg config.Config) {
 	if cfg.L3.Preset != "" {
 		info.Preset = manage.PresetValueLabel(cfg.L3.Preset)
 	}
+}
+
+// setQuality records a probe's jitter and loss on the card when there were
+// enough answers to read them from.
+func (i *TunnelInfo) setQuality(jitter, loss float64, ok bool) {
+	if !ok {
+		return
+	}
+	i.JitterMs, i.LossPct = &jitter, &loss
+}
+
+// fillEndpoints puts the two ends' addresses on the card. The far end is what
+// the probes reached; this end is the address the setup recorded (the Iran
+// address the link names, or the source address pinned on the kharej), and where
+// there is none, the one the route to the far end leaves by.
+func fillEndpoints(info *TunnelInfo, t manage.Tunnel) {
+	own := ""
+	if manage.HoldsPorts(t) {
+		own = manage.LinkDial(t.Name)
+	} else if cfg, err := manage.LoadTunnelConfig(t.Name); err == nil && !manage.IsDirectKind(t) {
+		own = cfg.Client.LocalAddr
+	}
+	if own == "" {
+		own = leaveAddrFor(info.remote)
+	}
+	if manage.HoldsPorts(t) {
+		info.IranIP, info.KharejIP = own, info.remote
+	} else {
+		info.IranIP, info.KharejIP = info.remote, own
+	}
+}
+
+// leaveAddrFor is the address of this machine that traffic to remote leaves by,
+// read from the routing table by connecting a datagram socket: nothing is sent.
+func leaveAddrFor(remote string) string {
+	ip := net.ParseIP(strings.Trim(remote, "[]"))
+	if ip == nil || ip.IsUnspecified() {
+		return ""
+	}
+	c, err := net.Dial("udp", net.JoinHostPort(ip.String(), "9"))
+	if err != nil {
+		return ""
+	}
+	defer c.Close()
+	if a, ok := c.LocalAddr().(*net.UDPAddr); ok {
+		return a.IP.String()
+	}
+	return ""
+}
+
+// Resent is the card's figure: a share of what was sent, and where it can be
+// counted in bytes, how many.
+type Resent struct {
+	Percent  float64 `json:"percent"`
+	Segments uint64  `json:"segments"`
+	Bytes    uint64  `json:"bytes,omitempty"`
+	Since    int64   `json:"since,omitempty"`
+	Source   string  `json:"source"` // "tcp" or "kcp"
+}
+
+func resentOf(t manage.Tunnel, snap metrics.Snapshot, snapErr error) *Resent {
+	if snapErr == nil && snap.KCP != nil {
+		k := snap.KCP
+		if k.PacketsOut < retransEnough {
+			return nil
+		}
+		return &Resent{Percent: k.LossPercent(), Segments: k.Retransmitted + k.Lost, Source: "kcp"}
+	}
+	tot, ok := retransTotals().get(t.Name)
+	if !ok || tot.SegsOut < retransEnough {
+		return nil
+	}
+	r := &Resent{Percent: tot.Percent(), Segments: tot.Retrans, Since: tot.Since, Source: "tcp"}
+	if tot.ByteCounts {
+		r.Bytes = tot.BytesRetrans
+	}
+	return r
 }

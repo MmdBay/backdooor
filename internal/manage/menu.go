@@ -72,7 +72,11 @@ func manageOne(t Tunnel) {
 	for {
 		tui.Clear()
 		tui.Title(fmt.Sprintf("Tunnel: %s", t.Name))
-		fmt.Printf("  %s%s %s%s  %s\n\n", tui.Gray, t.Role, t.Transport, tui.Reset, stateLabel(t.Service))
+		shown := listedTransport(t)
+		if t.Striped {
+			shown += " + stripe"
+		}
+		fmt.Printf("  %s%s %s%s  %s\n\n", tui.Gray, t.Role, shown, tui.Reset, stateLabel(t.Service))
 
 		// A tunnel whose other end is on a managed server is one tunnel in two
 		// places, and this menu can only change one of them: the channel to the
@@ -102,14 +106,24 @@ func manageOne(t Tunnel) {
 		})
 		switch idx {
 		case 0:
+			done := reviewEdits()
 			// The reverse editor reads [server] and [client], which a direct
 			// config does not have. Sending one there would show an empty
 			// screen and, worse, could write a reverse-shaped file over it.
-			if IsDirectKind(t) {
-				editDirectMenu(t)
+			if strings.HasPrefix(t.Transport, "kernel/") {
+				editKernel(t)
 				break
 			}
-			editPortsMenu(t.Name)
+			if t.Transport == "awg" {
+				editAWG(t)
+				break
+			}
+			if IsDirectKind(t) {
+				editDirectMenu(t)
+			} else {
+				editPortsMenu(t.Name)
+			}
+			done()
 		case 1:
 			report(StartService(t.Service), "Started")
 		case 2:
@@ -177,12 +191,20 @@ func editPortsMenu(name string) {
 			}
 			tui.Info("Tunnel Port     : " + shown)
 			tui.Info("Forwarded Ports : " + strings.Join(VisiblePorts(spec.Ports, spec.Token), ", "))
-			tui.Info("Transport       : " + transportLabel(spec.Transport))
+			tui.Info("Iran Address    : " + orDefault(LinkDial(name), "this server's public address"))
+			tui.Info("Kharej Address  : " + orDefault(LinkPeer(name), "not recorded"))
+			tui.Info("Transport       : " + transportLabel(selectedTransport(spec)))
 			tui.Info("Preset          : " + presetLabel(spec.Preset))
 			if supportsProxyProtocol(spec.Transport) {
 				tui.Info("Real Client IP  : " + onOff(spec.ProxyProtocol))
 			}
 			tui.Info("Limits          : " + limitsSummary(spec))
+			if encryptionEditable(spec) {
+				tui.Info("Encryption      : " + encryptionLabel(spec.Encryption.EncryptionMode()))
+			}
+			if speedEditable(spec) {
+				tui.Info("Speed           : " + speedLabel(spec.Speed))
+			}
 			if !isDatagram(spec.Transport) {
 				tui.Info("TCP MSS Clamp   : " + mssLabel(spec.MSS))
 			}
@@ -206,6 +228,9 @@ func editPortsMenu(name string) {
 				{Title: "Real Client IP", Desc: "PROXY protocol, for device limits"},
 				{Title: "Limits", Desc: "connections and bandwidth"},
 			}
+			opts = append(opts,
+				tui.Option{Title: "Iran Address", Desc: "what the setup link tells the kharej to dial"},
+				tui.Option{Title: "Kharej Address", Desc: "the kharej's own IP, carried in the setup link"})
 			actions := []func(){
 				func() { changeTunnelPort(name, spec) },
 				func() { changeForwardedPorts(name, spec) },
@@ -213,12 +238,28 @@ func editPortsMenu(name string) {
 				func() { changeTunnelPreset(name, spec) },
 				func() { toggleProxyProtocol(name, spec) },
 				func() { editLimits(name, spec) },
+				func() { changeLinkAddress(name, true) },
+				func() { changeLinkAddress(name, false) },
 			}
 			opts = append(opts, tui.Option{
-				Title: "Forward UDP: " + onOff(spec.AcceptUDP),
-				Desc:  "off unless you need UDP",
+				Title: "Forwarded Ports Carry: " + portProtocolLabel(spec.PortProtocol()),
+				Desc:  "TCP, UDP or both",
 			})
-			actions = append(actions, func() { toggleAcceptUDP(name, spec) })
+			actions = append(actions, func() { changePortProtocol(name, spec) })
+			if encryptionEditable(spec) {
+				opts = append(opts, tui.Option{
+					Title: "Encryption: " + encryptionLabel(spec.Encryption.EncryptionMode()),
+					Desc:  "the other side must match",
+				})
+				actions = append(actions, func() { changeEncryption(name, spec) })
+			}
+			if speedEditable(spec) {
+				opts = append(opts, tui.Option{
+					Title: "Speed: " + speedLabel(spec.Speed),
+					Desc:  "the other side must match",
+				})
+				actions = append(actions, func() { changeSpeed(name, spec) })
+			}
 			opts = append(opts, tui.Option{
 				Title: "Fallback Transports",
 				Desc:  "tried when this one is blocked",
@@ -245,6 +286,13 @@ func editPortsMenu(name string) {
 				})
 				actions = append(actions, func() { editCertificate(name, spec) })
 			}
+			if SupportsPeerAuth(spec.Transport) {
+				opts = append(opts, tui.Option{
+					Title: "Strict Peer Authentication: " + onOff(peerAuthOn(spec)),
+					Desc:  "refuse a peer that does not prove itself",
+				})
+				actions = append(actions, func() { togglePeerAuth(name, spec) })
+			}
 			if len(ConfigHistory(name)) > 0 {
 				opts = append(opts, tui.Option{
 					Title: "Undo A Change",
@@ -259,11 +307,19 @@ func editPortsMenu(name string) {
 			actions[idx]()
 		} else {
 			tui.Info("Iran Address   : " + spec.RemoteAddr)
-			tui.Info("Transport      : " + transportLabel(spec.Transport))
+			tui.Info("This Server    : " + orDefault(spec.LocalAddr, "automatic (the route's)"))
+			tui.Info("Interface      : " + orDefault(spec.Interface, "automatic"))
+			tui.Info("Transport      : " + transportLabel(selectedTransport(spec)))
 			tui.Info("Backups        : " + fallbackSummary(spec.FallbackAddrs))
 			tui.Info("Fallbacks      : " + chainSummary(spec.Transport, spec.FallbackTransports))
 			tui.Info("Preset         : " + presetLabel(spec.Preset))
 			tui.Info("Load Balancing : " + onOff(spec.LoadBalance))
+			if encryptionEditable(spec) {
+				tui.Info("Encryption     : " + encryptionLabel(spec.Encryption.EncryptionMode()))
+			}
+			if speedEditable(spec) {
+				tui.Info("Speed          : " + speedLabel(spec.Speed))
+			}
 			if !isDatagram(spec.Transport) {
 				tui.Info("TCP MSS Clamp  : " + mssLabel(spec.MSS))
 			}
@@ -279,6 +335,8 @@ func editPortsMenu(name string) {
 				{Title: "Fallback Transports", Desc: "failover when the transport is blocked"},
 				{Title: "Preset", Desc: "Balance, Turbo or Aggressive"},
 				{Title: "Load Balancing", Desc: "use all addresses at once"},
+				{Title: "This Server's Address", Desc: "the IP it leaves by, when it has several"},
+				{Title: "Interface: " + orDefault(spec.Interface, "automatic"), Desc: "the network device it leaves by"},
 			}
 			actions := []func(){
 				func() { changeTunnelPort(name, spec) },
@@ -288,6 +346,22 @@ func editPortsMenu(name string) {
 				func() { changeFallbackTransports(name, spec) },
 				func() { changeTunnelPreset(name, spec) },
 				func() { toggleLoadBalance(name, spec) },
+				func() { changeSourceAddress(name, spec) },
+				func() { changeInterface(name, spec) },
+			}
+			if encryptionEditable(spec) {
+				opts = append(opts, tui.Option{
+					Title: "Encryption: " + encryptionLabel(spec.Encryption.EncryptionMode()),
+					Desc:  "must match the Iran side",
+				})
+				actions = append(actions, func() { changeEncryption(name, spec) })
+			}
+			if speedEditable(spec) {
+				opts = append(opts, tui.Option{
+					Title: "Speed: " + speedLabel(spec.Speed),
+					Desc:  "must match the Iran side",
+				})
+				actions = append(actions, func() { changeSpeed(name, spec) })
 			}
 			if !isDatagram(spec.Transport) {
 				opts = append(opts, tui.Option{
@@ -302,6 +376,13 @@ func editPortsMenu(name string) {
 					Desc:  "this end's packet flags",
 				})
 				actions = append(actions, func() { editPckFlags(name, spec) })
+			}
+			if SupportsPeerAuth(spec.Transport) {
+				opts = append(opts, tui.Option{
+					Title: "Strict Peer Authentication: " + onOff(peerAuthOn(spec)),
+					Desc:  "refuse a peer that does not prove itself",
+				})
+				actions = append(actions, func() { togglePeerAuth(name, spec) })
 			}
 			if len(ConfigHistory(name)) > 0 {
 				opts = append(opts, tui.Option{
@@ -424,7 +505,7 @@ func changeTunnelTransport(name string, spec TunnelSpec) {
 		return
 	}
 	wasManaged := managedTransport(selectedTransport(spec))
-	if newTransport == spec.Transport && !wasManaged {
+	if newTransport == selectedTransport(spec) && !wasManaged {
 		tui.Info("Already In Use.")
 		tui.PressEnter()
 		return
@@ -462,9 +543,7 @@ func changeTunnelTransport(name string, spec TunnelSpec) {
 }
 
 func editManagedSettings(name string, spec TunnelSpec, chosen string) {
-	if chosen == "reality" {
-		defer tui.QuickDefaults()()
-	}
+	defer tui.QuickDefaults()()
 	label := "Public HTTPS Listen Address (IP:Port)"
 	if spec.Role == "client" {
 		label = "Iran HTTPS Address (Hostname Or IP:Port)"
@@ -510,8 +589,13 @@ func editManagedTunnelMenu(name string, spec TunnelSpec) bool {
 		internal = spec.RemoteAddr
 	}
 	tui.Info("Internal Target : " + internal)
+	settings := map[string]string{
+		"vision": "public port and cover site",
+		"xhttp":  "public port, TLS name and certificate",
+		"naive":  "public port, certificate and password",
+	}[chosen]
 	opts := []tui.Option{
-		{Title: "HTTPS Settings", Desc: "public endpoint, internal port, certificate and credentials"},
+		{Title: "HTTPS Settings", Desc: settings},
 		{Title: "Transport", Desc: "change the protocol on both sides"},
 		{Title: "Preset", Desc: "tune the TCP engine"},
 		{Title: "TCP MSS Clamp", Desc: "for a path that drops full-size packets"},
@@ -521,6 +605,15 @@ func editManagedTunnelMenu(name string, spec TunnelSpec) bool {
 		func() { changeTunnelTransport(name, spec) },
 		func() { changeTunnelPreset(name, spec) },
 		func() { editMSS(name, spec) },
+	}
+	// The helper carries an encryption inside it.
+	if encryptionEditable(spec) {
+		tui.Info("Encryption      : " + encryptionLabel(spec.Encryption.EncryptionMode()))
+		opts = append(opts, tui.Option{
+			Title: "Encryption: " + encryptionLabel(spec.Encryption.EncryptionMode()),
+			Desc:  "the other side must match",
+		})
+		actions = append(actions, func() { changeEncryption(name, spec) })
 	}
 	if spec.Role == "server" {
 		tui.Info("Forwarded Ports : " + strings.Join(VisiblePorts(spec.Ports, spec.Token), ", "))
@@ -646,30 +739,26 @@ func editPckFlags(name string, spec TunnelSpec) {
 	tui.PressEnter()
 }
 
-// toggleAcceptUDP turns forwarding of UDP on the exposed ports on or off. It is
-// the CLI's way to undo the v1.7.1 default on an existing tunnel, since a tunnel
-// created then carries an explicit accept_udp = true that only an edit clears.
-func toggleAcceptUDP(name string, spec TunnelSpec) {
+// changePortProtocol sets what the forwarded ports carry: TCP, UDP or both.
+func changePortProtocol(name string, spec TunnelSpec) {
 	fmt.Println()
-	tui.Title("Forward UDP — " + name)
-	tui.Warn("Only for UDP services (VPN, games); on ws/mux it can starve TCP.")
-	tui.Info("Now: " + onOff(spec.AcceptUDP))
+	tui.Title("Forwarded Ports — " + name)
+	tui.Info("Now: " + portProtocolLabel(spec.PortProtocol()))
 	fmt.Println()
 
-	want := !spec.AcceptUDP
-	verb := "Enable"
-	if !want {
-		verb = "Disable"
-	}
-	if !tui.Confirm(verb+" UDP Forwarding", false) {
+	want := spec
+	if !choosePortProtocol(&want, spec.PortProtocol()) {
 		return
 	}
-	if err := SetAcceptUDP(name, want); err != nil {
+	if want.PortProtocol() == spec.PortProtocol() {
+		return
+	}
+	if err := SetPortProtocol(name, want.PortProtocol()); err != nil {
 		tui.Error("Failed: " + err.Error())
 		tui.PressEnter()
 		return
 	}
-	tui.Success("UDP Forwarding: " + onOff(want) + " — Restarted.")
+	tui.Success("Forwarded ports: " + portProtocolLabel(want.PortProtocol()) + " — Restarted.")
 	tui.PressEnter()
 }
 
@@ -780,6 +869,85 @@ func changeFallbackAddrs(name string, spec TunnelSpec) {
 }
 
 // changeClientHost prompts for and applies a new server address on a client.
+// changeLinkAddress sets one of the two addresses the setup link carries, kept
+// on the Iran side: the one the kharej dials, or the kharej's own. A blank
+// answer clears it. The link changes with it, and the kharej already built is
+// not told: the new link is the way to move it.
+func changeLinkAddress(name string, iran bool) {
+	fmt.Println()
+	label, cur := "Kharej IP Or Domain (Blank = Not Recorded)", LinkPeer(name)
+	if iran {
+		label, cur = "Iran IP Or Domain (Blank = This Server's Public Address)", LinkDial(name)
+	}
+	a, err := cleanAddress("the address", tui.PromptDefault(label, cur))
+	if err != nil {
+		tui.Error(err.Error())
+		tui.PressEnter()
+		return
+	}
+	if iran {
+		SetLinkDial(name, a, LinkEdge(name))
+	} else {
+		SetLinkPeer(name, a)
+	}
+	tui.Success("Saved. The Setup Link Now Carries It — Hand The Kharej The New Link (Manage → Setup Link).")
+	tui.PressEnter()
+}
+
+// changeSourceAddress sets the address a kharej leaves by when it has several.
+// It must be one of this machine's own: binding to any other stops the tunnel
+// from connecting.
+func changeSourceAddress(name string, spec TunnelSpec) {
+	fmt.Println()
+	a, err := cleanAddress("this server's address", tui.PromptDefault("This Server's IP (Blank = Automatic)", spec.LocalAddr))
+	if err == nil && a != "" && (net.ParseIP(a) == nil || !localAddrExists(a)) {
+		err = fmt.Errorf("%s is not an address on this server", a)
+	}
+	if err != nil {
+		tui.Error(err.Error())
+		tui.PressEnter()
+		return
+	}
+	spec.LocalAddr = a
+	if err := applySpec(spec); err != nil {
+		tui.Error("Failed: " + err.Error())
+		tui.PressEnter()
+		return
+	}
+	tui.Success("Saved — Restarted.")
+	tui.PressEnter()
+}
+
+// changeInterface pins a kharej tunnel to a network device, for a server with
+// several uplinks. A datagram transport cannot be pinned to one.
+func changeInterface(name string, spec TunnelSpec) {
+	fmt.Println()
+	if isDatagram(spec.Transport) {
+		tui.Error("A datagram transport leaves by the route; pin it with This Server's Address instead.")
+		tui.PressEnter()
+		return
+	}
+	if names := routableInterfaces(); len(names) > 0 {
+		tui.Info("Interfaces: " + strings.Join(names, ", "))
+	}
+	raw := strings.TrimSpace(tui.PromptDefault("Interface (Blank = Automatic)", spec.Interface))
+	if raw != "" {
+		if _, err := net.InterfaceByName(raw); err != nil {
+			tui.Error(fmt.Sprintf("No such interface: %v", err))
+			tui.PressEnter()
+			return
+		}
+	}
+	spec.Interface = raw
+	if err := applySpec(spec); err != nil {
+		tui.Error("Failed: " + err.Error())
+		tui.PressEnter()
+		return
+	}
+	tui.Success("Saved — Restarted.")
+	tui.PressEnter()
+}
+
 func changeClientHost(name string, spec TunnelSpec) {
 	fmt.Println()
 	host := tui.PromptDefault("Iran IP Or Domain", addrHost(spec.RemoteAddr, ""))

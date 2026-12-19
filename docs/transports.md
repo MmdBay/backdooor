@@ -1,14 +1,15 @@
 # Transports
 
-The optional managed Naive HTTP/2 wrapper runs with the existing TCP Reverse
+The optional managed Native wrapper (HTTP/2) runs with the existing TCP Reverse
 engine, configured using `[server.naive]` and `[client.naive]`. Install its pinned
 official helpers with `BP_HELPERS=naive bash install.sh` on Linux glibc amd64 or
 arm64; the installer prints their versioned absolute paths. Certificate/key
 renewal remains external, and valid file replacements reload the tunnel without
 a TOML edit. Invalid or incomplete replacements keep the current generation.
 The terminal's Reverse setup and Edit → Transport menus offer an HTTPS family
-with Naive / HTTP2, XHTTP / TLS and REALITY / Vision. The wizard collects helper
-settings on each machine; these remain outside automatic transport selection.
+with Native, XHTTP and Vision (up to v2.0.0 called Naive / HTTP2, XHTTP / TLS
+and REALITY / Vision). See [HTTPS setup](#https-setup) for what the wizard
+asks; these remain outside automatic transport selection.
 Each side owns its helper under the tunnel context; TCP forwarding
 and one endpoint are currently supported.
 
@@ -16,6 +17,28 @@ and one endpoint are currently supported.
 directory; `BP_HELPERS=naive,xray` installs both sets. Existing helper directories
 are retained. No helper is started by the installer. Xray transport settings
 require a Backpack build that implements the managed Xray wrapper.
+
+### Helpers without the installer
+
+`BP_HELPERS` is optional. Backpack installs the same pinned helpers itself
+the first time something needs one: Xray for Vision and XHTTP, sing-box on
+the Iran end and NaiveProxy on the kharej end for Native. That happens in the
+wizard, the panel, when a setup link is applied, in the Connection Test, and
+when a tunnel starts and finds its helper missing from its usual place. A
+helper path of your own is never replaced.
+
+It downloads the release from GitHub, directly or through a tunnel relay, and
+refuses it unless it matches the checksum pinned in Backpack and in
+`install.sh`. A server that cannot reach GitHub takes the same archive copied
+into `/root/BackPack` or `/root`:
+
+| Helper | amd64 | arm64 |
+|---|---|---|
+| Xray `v26.3.27` | `Xray-linux-64.zip` | `Xray-linux-arm64-v8a.zip` |
+| sing-box `v1.14.2` | `sing-box-1.14.2-linux-amd64.tar.gz` | `sing-box-1.14.2-linux-arm64.tar.gz` |
+| NaiveProxy `v154.0.8037.49-5` | `naiveproxy-v154.0.8037.49-5-linux-x64.tar.xz` | `naiveproxy-v154.0.8037.49-5-linux-arm64.tar.xz` |
+
+NaiveProxy needs glibc and `xz` (xz-utils) to unpack.
 
 ## Managed HTTPS carriers
 
@@ -41,13 +64,13 @@ not collect managed-helper credentials.
 Set up Iran first, then choose the same HTTPS protocol on Kharej. The internal
 reverse port, security token and helper account must match; the Setup Link
 copies them. Existing PEM files
-can be used for Naive and XHTTP. The private-certificate option generates a
+can be used for Native and XHTTP. The private-certificate option generates a
 certificate for the chosen hostname or IP; its public PEM travels in the
 Setup Link. For manual setup, copy only the public PEM to Kharej and enter
-that file as the CA file. REALITY generates its identity on Iran and copies the matching public settings
+that file as the CA file. Vision generates its identity on Iran and copies the matching public settings
 in the Setup Link. Its wizard tests suggested TLS 1.3/H2 cover endpoints and
 fills SNI automatically; custom endpoints remain editable and are tested
-before saving. See [the REALITY setup guide](reality-setup.md). UDP forwarding, proxy
+before saving. See [the Vision setup guide](vision-setup.md). UDP forwarding, proxy
 and routing bindings, address and transport fallbacks are excluded from this
 wizard because these wrappers cannot carry them. The helper binaries must be
 installed on both machines; the wizard suggests their pinned installer paths.
@@ -76,8 +99,8 @@ managed peers. Deploy the matching build to both sides together.
 ### HTTPS Connection Test
 
 Connection Test uses free temporary public ports, private certificates and a
-synthetic hostname for XHTTP; Naive connects by IP. Kharej also probes public TCP
-and verified TLS/HTTP2 on a **separate connection** (TCP only for REALITY).
+synthetic hostname for XHTTP; Native connects by IP. Kharej also probes public TCP
+and verified TLS/HTTP2 on a **separate connection** (TCP only for Vision).
 The final table shows these checks alongside the actual test port. They never
 count as tunnel success: authentication, all stability echoes and verified
 download/upload still have to pass through the real helper. A successful TLS
@@ -86,14 +109,44 @@ carry traffic; it does not establish whether filtering, fingerprint differences
 or an application error caused that failure. A failed synthetic test cannot
 predict every deployment using a real site, certificate, port or CDN.
 
-Without an owned domain, REALITY can connect to an IP using a verified cover
-hostname, and private IP certificates can be shared for Naive. Neither
+Without an owned domain, Vision can connect to an IP using a verified cover
+hostname, and private IP certificates can be shared for Native. Neither
 guarantees that a filtered route will carry sustained data. Do not disable
 certificate verification or select an unverified SNI as a purported fix.
 
-### Naive HTTP/2
+### HTTPS setup
 
-Install with `BP_HELPERS=naive bash install.sh`. The pinned versions are
+On Iran, the wizard asks what every reverse tunnel asks (address, tunnel
+port, forwarded ports, name), then only what each carrier cannot know:
+
+- **Native:** the certificate. **Private Certificate** (the default) is made
+  here for the address the kharej dials, and the setup link takes its public
+  half to the kharej; **Existing Certificate And Key** takes PEM files, such
+  as Let's Encrypt.
+- **XHTTP:** the certificate as for Native. XHTTP's TLS needs a name, so an
+  Iran server reached by IP is offered one (any domain; it need not point
+  anywhere, the certificate is made for it).
+- **Vision:** the cover site; see [Vision setup](vision-setup.md).
+
+Then each asks for the **encryption** run inside it (below). The rest is
+made for you: the helper is found or installed, a free local port picked, and
+the token, password, UUID, path or keys generated. **Edit** offers to change
+the password or identity, keeps the current certificate unless you choose
+another, and is the place to change the encryption. On the kharej, the setup
+link fills everything in; set up by hand, the wizard asks for the values the
+link would carry.
+
+**Encryption inside the HTTPS carriers.** Native, XHTTP and Vision can carry
+`stealth` or `stealth+` (see [encryption](encryption.md)) inside them, set at
+setup or under **Edit → Encryption**; the setup link takes it to the kharej.
+Both ends then encrypt end to end, so the helpers relay only ciphertext, and
+`stealth+` also hides the record sizes and timing that a TLS-in-TLS check
+reads. `scrap`, `shadow` and `splash` are refused: the carriers already look
+like TLS.
+
+### Native
+
+Backpack installs these itself when missing ([above](#helpers-without-the-installer)), or install them with `BP_HELPERS=naive bash install.sh`. The pinned versions are
 NaiveProxy `v154.0.8037.49-5` and sing-box `v1.14.2`. On amd64, for example:
 
 ```toml
@@ -130,7 +183,7 @@ password = "REPLACE-WITH-A-RANDOM-PASSWORD"
 Use a valid certificate for the outer hostname. This sing-box inbound does not
 include a complete website frontend or an active-probe camouflage guarantee.
 
-`connections` (outside side, optional) is how many HTTP/2 connections the Naive
+`connections` (outside side, optional) is how many HTTP/2 connections the Native
 client spreads the tunnel over; unset is 4, `1` is a single connection. One
 HTTP/2 connection carries at most one flow-control window per round trip: on a
 70 ms path the tunnel moved 22 Mbit/s one way with one connection and 467 with
@@ -139,11 +192,11 @@ congestion window. The cost is that several connections to one host are
 something an observer can count; NaiveProxy names the option
 `insecure-concurrency` for that reason.
 
-### XHTTP over TLS
+### XHTTP
 
-Install with `BP_HELPERS=xray bash install.sh`; the tested contract uses official
+Backpack installs Xray itself when missing, or install it with `BP_HELPERS=xray bash install.sh`; the tested contract uses official
 Xray `v26.3.27`. Keep the ordinary reverse tables from the example above and
-replace the Naive tables with these, using a fresh UUID (`xray uuid`) and a
+replace the Native tables with these, using a fresh UUID (`xray uuid`) and a
 random private path shared by both helpers:
 
 The wrapper fixes XHTTP to HTTP/2 `stream-up`, with a streaming upload and a
@@ -188,12 +241,18 @@ TLS configuration. CDN deployment is route/provider dependent and has not been
 validated by the local integration tests. This first wrapper does not expose
 H3, split download settings, raw JSON overrides, or a website frontend.
 
-### RAW / REALITY / Vision
+### Vision
 
-For the automatic cover scan, editable defaults and Space/Enter workflow, see
-[Setting up REALITY / Vision](reality-setup.md).
+Vision is Xray's REALITY security with the XTLS Vision flow: anyone who looks
+at the tunnel port sees the TLS handshake of a real cover site, and no
+certificate or domain of your own is needed. For the wizard, see
+[Setting up Vision](vision-setup.md).
 
-Use `mode = "reality"` on both sides, the same UUID and a fresh 16-character
+**Encryption inside Vision** works as for the other HTTPS carriers; see
+[HTTPS setup](#https-setup).
+
+Use `mode = "vision"` on both sides (a config from before the rename says
+`"reality"`, which still reads as Vision), the same UUID and a fresh 16-character
 hexadecimal `short_id`. Generate an X25519 pair with the installed `xray x25519`;
 put its private key only on Iran and its corresponding public value on the
 outside client (the pinned CLI names that value `Password`). Both are unpadded
@@ -206,24 +265,24 @@ both sides to the DNS name accepted by the cover endpoint's certificate. Choose
 a reachable TLS 1.3 endpoint with HTTP/2 that you control; it must differ from
 the helper and reverse listeners. There is no `ca_file` or HTTP `host` in this
 mode. The generated VLESS account uses Vision and the client uses the Chrome
-fingerprint. REALITY uses a direct outer connection and is not a CDN transport.
+fingerprint. Vision uses a direct outer connection and is not a CDN transport.
 
 The Xray SOCKS listener permits only the reverse target, and authenticated Iran
-traffic can reach only that target. The REALITY unauthenticated cover behavior
+traffic can reach only that target. The Vision unauthenticated cover behavior
 uses the explicitly configured cover endpoint. None of these carriers promises
 availability on every filtered network; validate your own Iran/outside route.
 
 All three carry the reverse engine over TCP, so on a path that loses packets
 their speed is TCP's: with CUBIC at 1% loss and 70 ms each connection holds
-about 2 Mbit/s, whatever the helper. More connections (Naive's `connections`,
+about 2 Mbit/s, whatever the helper. More connections (Native's `connections`,
 the reverse pool size) multiply it, and BBR — what **Optimize** sets on both
 servers — is the larger lever there.
 
-For XHTTP and Naive, certificate renewal is external. Valid changes to the
+For XHTTP and Native, certificate renewal is external. Valid changes to the
 certificate/key files or a configured CA file reload the tunnel without a TOML
 edit. Identical file rewrites do not restart it; missing files, invalid pairs,
 and expired certificates keep the running generation.
-Naive server and Xray configurations embed validated TLS material so a helper
+Native server and Xray configurations embed validated TLS material so a helper
 cannot reread those files after validation or install a rejected renewal.
 Protect both TOML files and the helper binaries from untrusted writes. The
 installer verifies pinned
@@ -255,30 +314,23 @@ given at the bottom of this page.
 | WS Mux | WebSocket | proof only¹ | ✅ | — | [→](../tutorial/websocket.md) |
 | WSS | WebSocket | ✅ (TLS) | — | certificate | [→](../tutorial/websocket-tls.md) |
 | WSS Mux | WebSocket | ✅ (TLS) | ✅ | certificate | [→](../tutorial/websocket-tls.md) |
-| **xDi (ICMP)** | Experimental | ✅ (token key) | ✅ | Linux, root, ICMP open | [→](../tutorial/xdi-icmp.md) |
+| **xDiRvs** (xDi, ICMP) | ICMP / ICMPv6 | ✅ (token key) | ✅ | Linux, root, ICMP open | [→](../tutorial/xdi-icmp.md) |
 
 "Encrypted handshake" means the tunnel's own credential is protected on the
-wire. ¹ Since v2.0.0 the plain transports (TCP, TCP Mux, UDP, WS, WS Mux) do not
-send the token either: both ends prove they hold it with a challenge and
-response, and every address the Iran server tells the kharej to dial is sealed
-with the session's key, so something on the path can neither learn the token,
-pose as either server, nor make the kharej dial somewhere the Iran server never
-named. What they still do not do is encrypt: the traffic itself is as readable
-on the path as before, so use one of the encrypted transports where that
-matters. TCP + Stealth, QUIC and the token-keyed transports (UDP + KCP + FEC,
-TCP + PCK, xDi) encrypt as well; WSS does too, except with Simple Token Auth,
-where a trusted TLS-terminating proxy in front (NGINX, usually) stands in for
-the server and neither end's proof is used.
+wire. ¹ TCP, TCP Mux, WS and WS Mux run the plain engine, whose handshake
+carries the token as it is and whose traffic is not encrypted. Set an
+[encryption](encryption.md) on them (`stealth`, `stealth+`, or `scrap` on TCP
+and TCP Mux) to keep both off the wire. UDP proves the token with a challenge
+and response and does not encrypt. TCP + Stealth, QUIC and the token-keyed
+transports (UDP + KCP + FEC, TCP + PCK, xDi) encrypt; WSS and WSS Mux carry the
+token inside TLS.
 
-**Mixed versions.** A v2.0.0 end still makes a tunnel with a v1.9 end on the
-plain transports, using the old handshake (the log says so): upgrade the other
-server when you can. A new client against an old server takes two failed
-attempts, 8–16 seconds, to fall back. Once the two ends have connected the new
-way, the old handshake is refused for that tunnel from then on — remembered in
-`.<name>.peer` beside its config — so nothing on the path can push it back. A
-kharej made from a v2.0.0 Setup Link refuses it from the start
-(`peer_auth = "required"`). Clients older than v1.7.0 are no longer accepted.
-See [ADR 0006](adr/0006-plain-transports-prove-both-ends.md).
+**Mixed versions.** An updated end still makes a tunnel with a v2.0.0 end on
+TCP, TCP Mux, WS and WS Mux: it notices the older one and runs v2.0.0's engine
+for that tunnel, with v2.0.0's handshake
+([ADR 0006](adr/0006-plain-transports-prove-both-ends.md)), until the other end
+is updated too; then both move to the plain engine on their own. Update one end
+at a time — see [Updates](updates.md).
 
 QUIC binds the credential to its TLS session, as WSS does. The client does
 not verify the server's certificate — the tunnel trusts its token — so it does
@@ -297,9 +349,9 @@ setting, off by default, and independent of the transport. See
 ---
 
 
-Connection Test checks each automatic REALITY cover with the pinned Xray
+Connection Test checks each automatic Vision cover with the pinned Xray
 Chrome/Vision helper pair and an authenticated echo before selecting it. A
-successful ordinary TLS 1.3/H2 connection alone is insufficient: the pinned
+successful ordinary TLS 1.3/H2 connection alone is insufficient: Xray's pinned
 REALITY parser can reject a cover's handshake records. Failed candidates are
 skipped in order; when none work, the skipped row includes each candidate's
 failure instead of treating it as an Iran/Kharej route failure. Each candidate
@@ -307,7 +359,7 @@ has an eight-second startup/handshake budget and temporary helpers are stopped.
 The automatic order is Microsoft, Bing, then Apple as a last fallback. The
 startup screen separates a locally verified cover from the two-server verdict,
 and shows skipped helpers with their reasons. Probe banners and generic Xray
-deployment warnings go to a private `reality-cover.log` in the temporary test
+deployment warnings go to a private `vision-cover.log` in the temporary test
 directory; a failed cover shows that path while the test is open. Apple and
 temporary-port caveats are shown once in the menu instead of repeated helper
 output. These files are removed when the test closes.
@@ -397,12 +449,16 @@ thing to try. Test it on your own route before committing to it.
 
 ---
 
-## Experimental family
+## ICMP family
 
-Not flavours of TCP or UDP but different ideas about how to move bytes at all.
-Both are Linux-only and need root.
+Not a flavour of TCP or UDP but a different idea about how to move bytes at
+all. Linux-only, and needs root.
 
-### xDi (ICMP)
+### xDiRvs (reverse xDi)
+`transport = "xdi"`. On the menu it is **xDiRvs**, to tell it from the **xDi**
+carrier of the [direct tunnel](l3-direct-tunnel.md), which rides the same ICMP
+framing.
+
 The KCP transport with its packets inside **ICMP echo requests and replies**
 instead of UDP datagrams. Everything above the packet layer — reliability, error
 correction, encryption — is identical.
@@ -421,7 +477,7 @@ default.
 
 ### IP Spoofing
 
-Moved. The forged-source carrier is part of the **direct tunnel** now, not a
+Not here: IP Spoofing is not a reverse transport. Moved. The forged-source carrier is part of the **direct tunnel** now, not a
 reverse transport: `transport = "spoof"` is refused at startup and the wizard
 offers it under **Direct** instead. Everything it does is unchanged — the same
 profiles, the same forged sources, the same evasion knobs — and it is documented
@@ -440,34 +496,23 @@ HTTP/HTTPS gets through, or where you want to sit behind a CDN.
 Plain (unencrypted) WebSocket. `WS Mux` adds multiplexing over a connection pool
 and supports the PROXY protocol. Because the transport itself is not encrypted,
 the token travels in the clear — fine behind TLS termination you control, but
-prefer WSS on an untrusted path.
+prefer WSS, or set an [encryption](encryption.md), on an untrusted path.
 
 ### WSS / WSS Mux
 WebSocket over **TLS**. `WSS Mux` adds multiplexing (and the PROXY protocol).
-Two things make these more than "WS with TLS":
 
-- **Browser TLS fingerprint.** A WSS tunnel is meant to look like ordinary
-  HTTPS, but Go's default TLS ClientHello has a fingerprint of its own that
-  filtering can pick out. Backpack sends a current **Chrome** fingerprint
-  instead, so the handshake blends into normal browser traffic.
-- **Session-bound credential.** The certificate is not verified (the tunnel
-  trusts its token, and the cert is often self-signed), which would leave a
-  bearer token readable by anything that terminates the TLS on the path. So the
-  token is not sent: each side derives keying material from the TLS session and
-  the client proves it holds the token with an HMAC over that material. A man in
-  the middle has a different session and cannot replay it. The server proves
-  itself back the same way, in the upgrade response, and the client refuses a
-  wrong answer — and a missing one from a server that has answered it since the
-  client process started. An older server sends no answer, so a new client
-  still reaches it; upgrade the Iran server to close the gap. (With Simple
-  Token Auth neither proof applies.)
-- **Decoy site.** Anything that is not a genuine tunnel connection — a browser,
-  a scanner, a probe with the wrong token — is answered by a stock **nginx**:
-  the "Welcome to nginx!" page at `/`, a normal `404` everywhere else, with the
-  headers a real file carries. Each install derives its own nginx version, page
-  date and `ETag` from its token, so no two servers answer alike and the fleet
-  cannot be found with one scan. Built in and always on. See
-  [Decoy site (WSS camouflage)](camouflage.md).
+- **The token** travels in the upgrade's `Authorization` header, inside TLS.
+  The certificate is not verified (the tunnel trusts its token, and the cert is
+  often self-signed), so something that terminates the TLS on the path could
+  read it. With an [encryption](encryption.md) set, the header carries a value
+  derived from the token instead, and the traffic is encrypted inside the TLS
+  as well.
+- **A request without the token** — a browser, a scanner — is answered
+  `401 unauthorized`. The nginx decoy page was v2.0.0's WSS engine
+  ([Decoy site](camouflage.md)); for a port that answers like a web server,
+  use TCP or TCP Mux with `encryption = "scrap"`.
+- **Splash** (`splash = true`) pads the first records so their sizes do not
+  give the tunnel's handshake away. See [Encryption → Splash](encryption.md#splash).
 
 **Certificate:** at setup you can get a **Let's Encrypt** certificate
 (renewed automatically, needs a domain pointing at the server) or use a
@@ -482,6 +527,106 @@ from **Edit → Certificate**.
 ---
 
 <div dir="rtl">
+
+## Experimental family
+
+New shapes, under **Setup → Reverse → Experimental**. Both servers need the
+same build, and the wire may change between versions; the Connection Test
+includes them.
+
+### Sudoku
+
+Stealth (Noise) with the whole stream written as printable ASCII: six bits to
+a character in `@`–`~`, with random spaces and punctuation between them. A
+classifier that flags traffic because it looks fully encrypted — uniformly
+random bytes, mostly unprintable — sees text. It is tcpmux with
+`encryption = "sudoku"` on both servers; the setup link carries it, and the
+menus, panel and cards name it Sudoku. The wire carries about 1.4 bytes per
+byte, so on a link that is full it gives about 70% of tcpmux's speed. The
+codec runs at about 400 MB/s a core each way; with both servers and the path
+on one machine it measured 1255 ↓ / 1028 ↑ Mbit/s against tcpmux's 1848 /
+1866.
+
+The layout is ported from Xray-core's `finalmask/sudoku` (MPL-2.0), packed in
+both directions.
+
+### Ledger
+
+The kharej looks like a log agent (Fluent Bit, Vector) shipping logs to a
+collector on the Iran server. Each connection is HTTP/1.1 POSTs of NDJSON to
+a path such as `/api/v1/logs/bulk`, chunked, one log line after another; a
+POST ends after a random 1–8 MB and the next follows on the same keep-alive
+connection, and the collector answers each with a chunked 200 of its own
+lines. A steady, heavy upload from the side that connects is what a log
+shipper does, and in a reverse tunnel that is the heavy direction.
+
+Stealth runs inside: the bytes are the `msg` of the lines, written in a
+Sudoku alphabet that needs no escaping in JSON, so every line is valid JSON
+with text in it. Each request proves the token in `Authorization: Bearer`
+(a nonce and an HMAC over it and the minute, accepted once); without it the
+port answers as an ingest API does: `404` or `401` in JSON, `400` for what is
+not HTTP. The wizard suggests port 8080. It is tcpmux with
+`encryption = "ledger"` on both servers.
+
+Plain HTTP can be read along the way: test it on the route before relying on
+it.
+
+### Tide
+
+Ledger with the two directions on different connections. A Tide group is
+four log-shipper connections that carry only kharej → Iran (Ledger's POSTs)
+and one more that carries Iran → kharej for all four: a configuration watch,
+one long `POST` to a path such as `/api/v1/config/watch` whose streamed
+answer is JSON lines with the bytes in `value`, each tagged with the
+connection it belongs to. So no connection carries much both ways — a log
+shipper only uploads, a watcher only downloads — and each looks like the
+thing it pretends to be. Every connection is its own Stealth session.
+
+Each of the four is one pooled tcpmux connection, with its own bytes in order
+on its own socket: a lost packet holds up only that connection, as on tcpmux.
+One group fills four places in the pool. The control channel is one Ledger
+connection. Without the token the port answers as Ledger's does. It is tcpmux
+with `encryption = "tide"` on both servers; the wizard suggests port 8080.
+
+With both servers and a 70 ms path on one machine it measured 2036 ↓ /
+1980 ↑ Mbit/s, against Ledger's 1943 / 1135 and tcpmux's 2282 / 1865.
+
+### Chameleon
+
+A different cover for every connection, so no single signature fits the
+tunnel. The covers are Sudoku's text, Sudoku's entropy layout (binary bytes
+with at most three bits set, where random bytes average four), Ledger's log
+uploads, and Stealth+. The kharej picks one at random for each new
+connection, never the same one twice running.
+
+Each cover can listen on a port of its own. The wizard puts Ledger on the
+tunnel port (8080 by default) and suggests free ports for the other three,
+such as 2083, 2087 and 8443. Several covers can also share one port: Iran
+tells them apart by their first bytes, which every cover sends before it
+waits for an answer. Nothing announces the choice, and the two ends need no
+shared schedule.
+
+Iran gives each pooled connection a lifetime of 2–30 minutes. When it is up,
+the connection stops taking new streams, the kharej is asked for a
+replacement (under another cover), and the old connection closes once its
+streams have ended. No stream is cut, so a stream that lasts longer keeps its
+connection open longer. The control channel stays on the tunnel port with
+one cover.
+
+In the config it is tcpmux with `encryption = "chameleon"` and a list such as
+`chameleon = ["ledger", "sudoku:2083", "entropy:2087", "stealth+:8443"]` on
+both servers. Leave the list out to put every cover on the tunnel port. The
+setup link carries the list, so open the extra ports on Iran's firewall too.
+
+With both servers and a 70 ms path on one machine, all covers on one port, it
+measured 2502 ↓ / 1400 ↑ Mbit/s, against tcpmux's 2359 / 2097 and Ledger's
+1995 / 1112 in the same run.
+
+## Speed
+
+TCP and TCP Mux can carry each tunnel connection over several sockets at
+once, for routes that throttle each connection or lose packets:
+[Speed: Stripe](speed.md).
 
 ## خلاصهٔ فارسی
 
@@ -498,13 +643,14 @@ from **Edit → Certificate**.
 کم‌تأخیر بازی با تصحیح خطای همیشه‌روشن؛ *UDP + QUIC* که فقط «در دسترس» است و
 پیشنهاد نمی‌شود چون روی مسیر واقعی ایران handshake را کامل نمی‌کرد.
 
-**خانوادهٔ WebSocket:** شبیه ترافیک وب معمولی و سازگار با CDN. *WSS* با
-fingerprint واقعی کروم، توکنی که فرستاده نمی‌شود، و یک **سایت تقلبی** که به هر
-کاوشگری صفحهٔ nginx نشان می‌دهد.
+**خانوادهٔ WebSocket:** شبیه ترافیک وب معمولی و سازگار با CDN. *WSS* توکن را
+داخل TLS می‌فرستد؛ با [Encryption](encryption.md) (Stealth یا Stealth+) به‌جای
+توکن مقداری مشتق‌شده از آن می‌رود و ترافیک داخل TLS هم رمز می‌شود.
 
-**خانوادهٔ آزمایشی:** *xDi* که تونل را داخل پینگ می‌برد (برای شبکه‌ای که TCP و
-UDP را می‌بندد ولی ICMP را نه) و *IP Spoofing* که مبدأ پکت‌ها را جعل می‌کند
-(برای مسیری که بر اساس آدرس محدود می‌کند). هر دو لینوکس + root می‌خواهند.
+**خانوادهٔ ICMP:** *xDiRvs* (در فایل `transport = "xdi"`) که تونل معکوس را
+داخل پینگ می‌برد، برای شبکه‌ای که TCP و UDP را می‌بندد ولی ICMP را نه؛ روی IPv4
+و IPv6 (ICMPv6)؛ لینوکس + root می‌خواهد. *IP Spoofing* که مبدأ پکت‌ها را جعل می‌کند فقط در تونل مستقیم
+(Direct) است.
 
 روی **همهٔ** ترنسپورت‌ها می‌شود UDP پورت‌های forward شده را هم عبور داد — یک
 تنظیم جدا و پیش‌فرض خاموش است: [Forwarded UDP](forwarded-udp.md).
@@ -516,4 +662,4 @@ UDP را می‌بندد ولی ICMP را نه) و *IP Spoofing* که مبدأ �
 
 ---
 
-*Last verified against Backpack v2.0.0.*
+*Last verified against Backpack v2.1.0.*

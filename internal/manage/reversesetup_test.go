@@ -25,7 +25,7 @@ import (
 )
 
 func TestManagedHTTPSChoicesReachBothReverseWizards(t *testing.T) {
-	for i, want := range []string{"naive", "xhttp", "reality"} {
+	for i, want := range []string{"naive", "xhttp", "vision"} {
 		restore := tui.SetInput(strings.NewReader(fmt.Sprintf("%d\n%d\n", len(transportGroups)+1, i+1)))
 		var got string
 		capture(t, func() { got = chooseTransport() })
@@ -33,8 +33,8 @@ func TestManagedHTTPSChoicesReachBothReverseWizards(t *testing.T) {
 		if got != want {
 			t.Fatalf("HTTPS choice %d selected %q, want %s", i+1, got, want)
 		}
-		if transportLabel(got) == strings.ToUpper(got) {
-			t.Fatalf("missing display label for %s", got)
+		if label := map[string]string{"naive": "Native", "xhttp": "XHTTP", "vision": "Vision"}[got]; transportLabel(got) != label {
+			t.Fatalf("%s is labelled %q, want %q", got, transportLabel(got), label)
 		}
 	}
 }
@@ -72,7 +72,7 @@ func TestManagedHTTPSWizardProducesValidRoleConfigurations(t *testing.T) {
 		t.Skip("managed helpers require Linux")
 	}
 	binary, cert, key := managedWizardFixture(t)
-	_, pub, err := managedRealityKey("")
+	_, pub, err := managedVisionKey("")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestManagedHTTPSWizardProducesValidRoleConfigurations(t *testing.T) {
 		return addrPort(ln.Addr().String())
 	}
 	for _, role := range []string{"server", "client"} {
-		for _, chosen := range []string{"naive", "xhttp", "reality"} {
+		for _, chosen := range []string{"naive", "xhttp", "vision"} {
 			t.Run(role+"/"+chosen, func(t *testing.T) {
 				internal, outer, entry := port(), port(), port()
 				s := TunnelSpec{Name: "https-menu-proof", Role: role, Transport: "tcp", Token: "shared-token", Ports: []string{"127.0.0.1:" + entry + "=127.0.0.1:8081"}}
@@ -96,23 +96,24 @@ func TestManagedHTTPSWizardProducesValidRoleConfigurations(t *testing.T) {
 				s.Proxy = "socks5://127.0.0.1:1080"
 				public := "127.0.0.1:" + outer
 				var input []string
+				// An Iran end picks its internal port, credentials and identity
+				// itself; it asks for the helper only because this one is not
+				// where it looks, and for the certificate.
 				if chosen == "naive" {
-					input = []string{internal, binary, "user", "private-password"}
 					if role == "server" {
-						input = append(input, "1", cert, key)
+						input = []string{binary, "2", cert, key}
 					} else {
-						input = append(input, cert)
+						input = []string{internal, binary, "user", "private-password", cert}
 					}
 				} else if chosen == "xhttp" {
-					input = []string{internal, id, "localhost", "/private-path", binary, ""}
 					if role == "server" {
-						input = append(input, "1", cert, key)
+						input = []string{binary, "2", cert, key}
 					} else {
-						input = append(input, cert)
+						input = []string{internal, binary, id, "localhost", "/private-path", "", cert}
 					}
 				} else {
 					if role == "server" {
-						input = []string{internal, binary, "", "n"}
+						input = []string{binary, ""}
 					} else {
 						input = []string{internal, binary, id, "cover.example.com", "0123456789abcdef", pub}
 					}
@@ -133,6 +134,13 @@ func TestManagedHTTPSWizardProducesValidRoleConfigurations(t *testing.T) {
 				if _, err := toml.Decode(s.Render(), &cfg); err != nil {
 					t.Fatal(err)
 				}
+				if role == "server" {
+					// The Iran end picks its own; the link carries it.
+					internal = addrPort(cfg.Server.BindAddr)
+					if !validPort(internal) || internal == outer {
+						t.Fatalf("%s picked internal port %q", chosen, internal)
+					}
+				}
 				if role == "server" && cfg.Server.BindAddr != "127.0.0.1:"+internal || role == "client" && cfg.Client.RemoteAddr != "127.0.0.1:"+internal {
 					t.Fatal("internal target was not kept private")
 				}
@@ -149,14 +157,14 @@ func TestManagedHTTPSWizardProducesValidRoleConfigurations(t *testing.T) {
 					if err != nil || peer.RemoteAddr != "127.0.0.1:"+internal || managedEndpoint(peer) != "localhost:"+outer || selectedTransport(peer) != chosen {
 						t.Fatalf("managed peer: %v %s", err, peer.Render())
 					}
-					_, expectedPublic, _ := managedRealityKey(s.XrayServer.PrivateKey)
-					if peer.XrayClient.PublicKey != expectedPublic && chosen == "reality" {
-						t.Fatal("REALITY public key changed")
+					_, expectedPublic, _ := managedVisionKey(s.XrayServer.PrivateKey)
+					if peer.XrayClient.PublicKey != expectedPublic && chosen == "vision" {
+						t.Fatal("Vision public key changed")
 					}
-					if link.HelperCA == "" && chosen != "reality" {
+					if link.HelperCA == "" && chosen != "vision" {
 						t.Fatal("private certificate trust was omitted")
 					}
-					if link.HelperPublicKey == s.XrayServer.PrivateKey && chosen == "reality" || peer.XrayServer.PrivateKey != "" || strings.Contains(link.HelperCA, "PRIVATE KEY") {
+					if link.HelperPublicKey == s.XrayServer.PrivateKey && chosen == "vision" || peer.XrayServer.PrivateKey != "" || strings.Contains(link.HelperCA, "PRIVATE KEY") {
 						t.Fatal("private server key escaped")
 					}
 				} else if raw != "" {
@@ -194,11 +202,11 @@ func TestManagedHTTPSClientWizardCanBeCancelledBeforeSaving(t *testing.T) {
 	}
 	binary, cert, _ := managedWizardFixture(t)
 	name := "https-menu-cancel-" + randomToken(10)
-	input := []string{"4", "2", "2", "127.0.0.1", "8443", name, "shared-token", "3080", "6bf7a33e-7833-4e72-9219-506585657345", "localhost", "/private-path", binary, "", cert, "1", "n", "n"}
+	input := []string{"4", "2", "2", name, "127.0.0.1", "8443", "shared-token", "3080", binary, "6bf7a33e-7833-4e72-9219-506585657345", "localhost", "/private-path", "", cert, "1", "1", "n", "n"}
 	restore := tui.SetInput(strings.NewReader(strings.Join(input, "\n") + "\n"))
 	defer restore()
 	out := capture(t, SetupClient)
-	if !strings.Contains(out, "Reverse XHTTP / TLS (Kharej)") || !strings.Contains(out, "127.0.0.1:8443") || strings.Contains(out, "Optional Connection Settings") || !strings.Contains(out, "How Do You Want To Set Up This Side?") {
+	if !strings.Contains(out, "Reverse XHTTP (Kharej)") || !strings.Contains(out, "127.0.0.1:8443") || strings.Contains(out, "Optional Connection Settings") || !strings.Contains(out, "How Do You Want To Set Up This Side?") {
 		t.Fatalf("incorrect managed wizard flow:\n%s", out)
 	}
 	if _, err := os.Stat("/etc/backpack/" + name + ".toml"); !os.IsNotExist(err) {
@@ -211,12 +219,12 @@ func TestManagedHTTPSInputLossDoesNotReplaceTheSpec(t *testing.T) {
 		t.Skip("Linux helper wizard")
 	}
 	binary, _, _ := managedWizardFixture(t)
-	_, pub, err := managedRealityKey("")
+	_, pub, err := managedVisionKey("")
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := TunnelSpec{Name: "https-input-loss", Role: "client", Transport: "tcp", RemoteAddr: "127.0.0.1:3080"}
-	s.XrayClient = config.XrayClientConfig{Binary: binary, Mode: "reality", Server: "203.0.113.1:443", UUID: "6bf7a33e-7833-4e72-9219-506585657345", ServerName: "cover.example.com", ShortID: "0123456789abcdef", PublicKey: pub}
+	s.XrayClient = config.XrayClientConfig{Binary: binary, Mode: config.XrayModeVision, Server: "203.0.113.1:443", UUID: "6bf7a33e-7833-4e72-9219-506585657345", ServerName: "cover.example.com", ShortID: "0123456789abcdef", PublicKey: pub}
 	before := s
 	// All defaults would be valid, but input ends before the last answer.
 	restore := tui.SetInput(strings.NewReader("\n\n\n\n\n"))
@@ -225,7 +233,7 @@ func TestManagedHTTPSInputLossDoesNotReplaceTheSpec(t *testing.T) {
 	defer tui.OnInputEnd(func() { runtime.Goexit() })()
 	go func() {
 		defer close(stopped) // wait for wizard cleanup, including its input scope
-		setupManagedCarrier(&s, "reality", s.XrayClient.Server, "cover.example.com")
+		setupManagedCarrier(&s, "vision", s.XrayClient.Server, "cover.example.com")
 	}()
 	select {
 	case <-stopped:
@@ -345,12 +353,14 @@ func TestTheReverseWizardOrder(t *testing.T) {
 	}{
 		{"func SetupServer", []string{
 			"chooseTransport()",
+			// Name, then this server, then the kharej, then the port.
+			`tui.PromptDefault("Tunnel Name"`,
 			`"Iran IP Or Domain (What Kharej Dials)"`,
+			"askKharejAddress()",
 			`tui.Prompt("Tunnel Port: ")`,
 			`"Forwarded Ports (e.g. 443, 8080=127.0.0.1:2096): "`,
-			`tui.PromptDefault("Tunnel Name"`,
 			`tui.PromptDefault("Security Token", randomToken(64))`,
-			`tui.Confirm("Carry UDP As Well As TCP On Those Ports"`,
+			"choosePortProtocol(&s, config.PortsTCP)",
 			"setupServerTLS(&s)",
 			"askPck(&s)",
 			"askProxyProtocol(&s)",
@@ -370,9 +380,10 @@ func TestTheReverseWizardOrder(t *testing.T) {
 		{"func SetupClient", []string{
 			"chooseTransport()",
 			`"How Do You Want To Set Up This Side?"`,
-			`tui.Prompt("Iran IP Or Domain: ")`,
-			`tui.Prompt("Tunnel Port: ")`,
 			`tui.PromptDefault("Tunnel Name"`,
+			`tui.Prompt("Iran IP Or Domain: ")`,
+			"askOwnAddress()",
+			`tui.Prompt("Tunnel Port: ")`,
 			`tui.Prompt("Security Token (From The Iran Server): ")`,
 			"askConnectionOptions(&s, remotePort)",
 			"choosePreset(s.Transport)",

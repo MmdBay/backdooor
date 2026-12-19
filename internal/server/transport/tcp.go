@@ -69,9 +69,11 @@ type TcpConfig struct {
 	ChannelSize int
 	WebPort     int
 	AcceptUDP   bool
-	MSS         int
-	SO_RCVBUF   int
-	SO_SNDBUF   int
+	// UDPOnly opens no TCP listener on the forwarded ports (port_protocol = "udp").
+	UDPOnly   bool
+	MSS       int
+	SO_RCVBUF int
+	SO_SNDBUF int
 	// ProxyProtocol prefixes each forward with a PROXY header (backend must expect it).
 	ProxyProtocol bool
 	// MaxConnections caps simultaneous forwarded connections (0 = unlimited).
@@ -81,10 +83,18 @@ type TcpConfig struct {
 	// Stealth wraps every accepted tunnel connection in the Noise record layer,
 	// so the stream has no fingerprint for deep packet inspection to match.
 	Stealth bool
+	// StealthPlus is Stealth that also hides record sizes and timing
+	// (network.StealthPlusServerConn). Only a managed helper's tunnel sets it,
+	// as its encryption; a tunnel sets one of the two at most.
+	StealthPlus bool
 	// ManagedHelper requires explicit directional-EOF framing from the peer.
 	ManagedHelper bool
 	// Guard is the peer handshake's policy and key; see network.PeerGuard.
 	Guard *network.PeerGuard
+	// OnPlainClaim is called when a client claims the control channel with
+	// the plain engine's handshake (SG_Chan) — a kharej that has
+	// been updated past v2.0.0 — so the tunnel can move to that engine.
+	OnPlainClaim func()
 }
 
 func NewTCPServer(parentCtx context.Context, config *TcpConfig, logger *logrus.Logger) *TcpTransport {
@@ -259,16 +269,19 @@ func (s *TcpTransport) tunnelPort(g *tcpGen) tcpTunnelPort {
 // connection.
 func (s *TcpTransport) admitTunnelConn(g *tcpGen, raw net.Conn) {
 	conn := raw
-	if s.config.ManagedHelper {
-		conn = naive.WrapDuplex(conn)
-	}
 
 	// In stealth mode the Noise handshake is completed first, so everything
 	// after it — the announcement, the control channel, the data conns — reads
 	// and writes through the encrypted record layer without knowing it is
 	// there. A peer without the token fails here and gets no further.
-	if s.config.Stealth {
-		wrapped, err := network.NoiseServerConn(raw, s.config.Token, 15*time.Second)
+	if s.config.Stealth || s.config.StealthPlus {
+		var wrapped net.Conn
+		var err error
+		if s.config.StealthPlus {
+			wrapped, err = network.StealthPlusServerConn(raw, s.config.Token, 15*time.Second)
+		} else {
+			wrapped, err = network.NoiseServerConn(raw, s.config.Token, 15*time.Second)
+		}
 		if err != nil {
 			s.logger.Debugf("stealth handshake failed from %s: %v", raw.RemoteAddr(), err)
 			raw.Close()
@@ -277,6 +290,11 @@ func (s *TcpTransport) admitTunnelConn(g *tcpGen, raw net.Conn) {
 		conn = wrapped
 		// The Noise handshake is keyed on the token: completing it proves it.
 		s.preauth.Prove(raw.RemoteAddr())
+	}
+	// A managed helper's directional-EOF records go inside the encryption,
+	// so the helper relays ciphertext and a half-close still crosses it.
+	if s.config.ManagedHelper {
+		conn = naive.WrapDuplex(conn)
 	}
 
 	ann, err := readAnnouncement(conn)
@@ -287,7 +305,8 @@ func (s *TcpTransport) admitTunnelConn(g *tcpGen, raw net.Conn) {
 	}
 
 	switch {
-	case isControlSignal(ann.signal) || ann.signal == utils.SG_ChanAuth:
+	case isControlSignal(ann.signal) || ann.signal == utils.SG_ChanAuth,
+		ann.signal == utils.SG_PlainAuth && s.config.OnPlainClaim != nil:
 		s.admitControlChannel(g, conn, ann)
 
 	case ann.signal == utils.SG_Pool:
@@ -325,6 +344,12 @@ func (s *TcpTransport) admitControlChannel(g *tcpGen, conn net.Conn, ann announc
 		}
 		ack, nonce, session = authAck(0), sess.PoolTag(), sess
 	} else {
+		if (ann.signal == utils.SG_Chan || ann.signal == utils.SG_PlainAuth) && s.config.OnPlainClaim != nil {
+			s.logger.Info("the kharej now runs the plain engine: moving this tunnel to it")
+			conn.Close()
+			s.config.OnPlainClaim()
+			return
+		}
 		if refuseLegacyClaim(conn, s.config.Guard, ann.signal == utils.SG_Chan, s.logger) {
 			return
 		}
@@ -456,7 +481,7 @@ func (s *TcpTransport) handleLoop(g *tcpGen) {
 // forwarder is this transport's forwarded ports for one generation.
 func (s *TcpTransport) forwarder(g *tcpGen) portForwarder {
 	return portForwarder{
-		ctx: g.ctx, ports: s.config.Ports, acceptUDP: s.config.AcceptUDP,
+		ctx: g.ctx, ports: s.config.Ports, acceptUDP: s.config.AcceptUDP, udpOnly: s.config.UDPOnly,
 		queue: g.localChannel, limits: s.limits, listeners: &s.listeners, log: s.logger,
 		tune:   nodelayTune(s.config.Nodelay, s.logger),
 		queued: requestAlways(g.reqNewConnChan, s.logger),

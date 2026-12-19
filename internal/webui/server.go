@@ -203,6 +203,10 @@ func (s *sessionStore) clear() {
 }
 
 type server struct {
+	// tunnelsNow shares one gathering of the tunnel list between requests that
+	// arrive together; see coalescer.
+	tunnelsNow coalescer[[]TunnelInfo]
+
 	authMu   sync.Mutex
 	sessions *sessionStore
 
@@ -240,6 +244,8 @@ type server struct {
 	// server built as a literal in a test has them too. See handlers_conntest.go
 	// and handlers_manage.go.
 	conntest conntestRunner
+	// pingall is the last Ping all measurement; see handlers_pingall.go.
+	pingall pingAllRunner
 	// terminals counts the open root shells; see terminal.go.
 	terminals terminalCount
 
@@ -301,6 +307,10 @@ func Serve() error {
 	// The cards' rate history, kept whether or not a browser is polling. See
 	// runRateSampler.
 	go runRateSampler(probeCtx.Done())
+	// What each tunnel has had to send again, kept the same way. See retrans.go.
+	go runRetransSampler(probeCtx.Done())
+	// And the diagnosis: what went wrong, when and why. See diagnose.go.
+	go runDiagnosis(probeCtx.Done())
 	// Asked once now, so the first Settings or Maintenance opened does not
 	// wait on GitHub. See updateAnswer.
 	go updateAnswer.get()
@@ -428,6 +438,8 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("/api/direct/options", s.requireAuth(s.handleDirectOptions))
 	mux.HandleFunc("/api/direct/defaults", s.requireAuth(s.handleDirectDefaults))
 	mux.HandleFunc("/api/direct/create", s.requireAuth(s.handleDirectCreate))
+	mux.HandleFunc("/api/native/options", s.requireAuth(s.handleNativeOptions))
+	mux.HandleFunc("/api/native/create", s.requireAuth(s.handleNativeCreate))
 	mux.HandleFunc("/api/tunnel/settings", s.requireAuth(s.handleTunnelSettings))
 	// Managed servers: the fleet and the login each one is reached with. See
 	// handlers_nodes.go.
@@ -450,6 +462,12 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("/api/relays", s.requireAuth(s.handleRelayOptions))
 	mux.HandleFunc("/api/health", s.requireAuth(s.handleHealth))
 	mux.HandleFunc("/api/alerts", s.requireReadAuth(s.handleAlerts))
+	mux.HandleFunc("/api/report", s.requireAuth(s.handleReport))
+	mux.HandleFunc("/api/assistant", s.requireReadAuth(s.handleAssistant))
+	mux.HandleFunc("/api/pathdiag", s.requireReadAuth(s.handlePathdiag))
+	mux.HandleFunc("/api/pathdiag/start", s.requireAuth(s.handlePathdiagStart))
+	mux.HandleFunc("/api/diagnosis", s.requireReadAuth(s.handleDiagnosis))
+	mux.HandleFunc("/api/diagnosis/clear", s.requireAuth(s.handleDiagnosisClear))
 	mux.HandleFunc("/api/linktest", s.requireAuth(s.handleLinkTest))
 	mux.HandleFunc("/api/confhist", s.requireAuth(s.handleConfHistory))
 	mux.HandleFunc("/api/confhist/restore", s.requireAuth(s.handleConfRestore))
@@ -457,6 +475,7 @@ func (s *server) routes() *http.ServeMux {
 	// Setup links, backups on the server, installing from a file, rollback and
 	// the panel's own path, code and restart. See handlers_upkeep.go.
 	mux.HandleFunc("/api/tunnel/link", s.requireAuth(s.handleTunnelLink))
+	mux.HandleFunc("/api/tunnel/link/apply", s.requireAuth(s.handleTunnelLinkApply))
 	mux.HandleFunc("/api/tunnel/quota", s.requireAuth(s.handleTunnelQuota))
 	mux.HandleFunc("/api/backups", s.requireAdmin(s.handleBackups))
 	mux.HandleFunc("/api/backups/file", s.requireAdmin(s.handleBackupFile))
@@ -466,8 +485,11 @@ func (s *server) routes() *http.ServeMux {
 	// The Connection Test and Manage sections: the menu's tools, from the
 	// browser. See handlers_conntest.go and handlers_manage.go.
 	mux.HandleFunc("/api/conntest", s.requireAuth(s.handleConnTest))
+	mux.HandleFunc("/api/pingall", s.requireAuth(s.handlePingAll))
+	mux.HandleFunc("/api/conntest/history", s.requireAuth(s.handleConnTestHistory))
 	mux.HandleFunc("/api/manage", s.requireAuth(s.handleManage))
 	mux.HandleFunc("/api/manage/refresh", s.requireAuth(s.handleAutoRefresh))
+	mux.HandleFunc("/api/manage/tune", s.requireAdmin(s.handleTune))
 	mux.HandleFunc("/api/manage/proxy", s.requireAdmin(s.handleProxy))
 	// A root shell on this machine. Admin, and a browser session only — never a
 	// token, whatever its scope. See terminal.go.
@@ -753,7 +775,7 @@ func (s *server) handleStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleTunnels(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, gatherTunnels(s.nodes.Runner()))
+	writeJSON(w, s.tunnelsNow.do(func() []TunnelInfo { return gatherTunnels(s.nodes.Runner()) }))
 }
 
 func (s *server) handleLogs(w http.ResponseWriter, r *http.Request) {

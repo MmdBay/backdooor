@@ -39,6 +39,8 @@ var (
 	LinkDial              = core.LinkDial
 	LinkEdge              = core.LinkEdge
 	SetLinkDial           = core.SetLinkDial
+	LinkPeer              = core.LinkPeer
+	SetLinkPeer           = core.SetLinkPeer
 
 	RestartForNewBinary = core.RestartForNewBinary
 	RestartLater        = core.RestartLater
@@ -81,6 +83,7 @@ var (
 	writeUnit  = core.WriteUnit
 	validName  = core.ValidName
 	l3Role     = core.L3Role
+	l3SideOf   = core.L3SideOf
 )
 
 // Backup, restore and the update snapshots now live in

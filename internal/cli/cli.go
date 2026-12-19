@@ -80,11 +80,22 @@ const usage = `backpack — non-interactive commands
   backpack tunnel reset-usage <name> | --all
                                         set what a tunnel has carried back to zero (restarts it)
   backpack check -c <file>              validate a config without starting it
-  backpack link apply [--name N] [--host IP] '<setup link>'
+  backpack link apply [--name N] [--host IP] [--source IP] '<setup link>'
                                         build and start the tunnel a setup link describes
+  backpack addtunnel [--name N] [--host IP] [--source IP] '<setup link>'
+                                        the same as link apply, shorter
+  backpack assistant enable --tunnel NAME | join CODE | status | disable
+                                        let an AI assistant reach the Iran server through a tunnel
   backpack proxy enable <socks5|http> <port> [--user U --pass P]
   backpack proxy disable | status [--json]
                                         the built-in proxy a tunnel's port forwards to
+  backpack test history|compare [--json]
+                                        saved Connection Tests, and each tunnel across them
+  backpack tune high-concurrency [--reserve-ports LIST]
+                                        widen the source ports for many connections
+  backpack tune restore                 put the original port range back
+  backpack tune path-mtu <name> <measured-ipv4-mtu>
+                                        clamp a tunnel's TCP MSS to a measured path
   backpack version [--json]
   backpack self-update                  download the latest signed release and install it
 
@@ -112,8 +123,18 @@ func Run(args []string) Result {
 		return runCheck(args[1:])
 	case "link":
 		return runLink(args[1:])
+	case "addtunnel":
+		// The short form of `link apply`, for pasting one line on the other
+		// server: sudo backpack addtunnel '<setup link>'.
+		return runLink(append([]string{"apply"}, args[1:]...))
+	case "assistant":
+		return runAssistant(args[1:])
 	case "proxy":
 		return runProxy(args[1:])
+	case "test":
+		return runTestHistory(args[1:])
+	case "tune":
+		return runTune(args[1:])
 	case "version":
 		return runVersion(args[1:])
 	case "self-update":
@@ -525,7 +546,7 @@ func takeJSONFlag(args []string) (bool, []string) {
 // drifting — a command added below is routable immediately.
 func IsCommand(s string) bool {
 	switch s {
-	case "tunnel", "check", "version", "link", "proxy", "self-update":
+	case "tunnel", "check", "version", "link", "addtunnel", "proxy", "self-update", "assistant", "tune", "test", "help":
 		return true
 	}
 	return false
@@ -575,20 +596,25 @@ func runLink(args []string) Result {
 	rest := args[1:]
 	for i := 0; i < len(rest); i++ {
 		switch a := rest[i]; {
-		case a == "--name" || a == "--host":
+		case a == "--name" || a == "--host" || a == "--source":
 			if i+1 >= len(rest) {
 				return fail(CodeUsage, "%s needs a value\n", a)
 			}
-			if a == "--name" {
+			switch a {
+			case "--name":
 				o.Name = rest[i+1]
-			} else {
+			case "--host":
 				o.Host = rest[i+1]
+			default:
+				o.Source = rest[i+1]
 			}
 			i++
 		case strings.HasPrefix(a, "--name="):
 			o.Name = strings.TrimPrefix(a, "--name=")
 		case strings.HasPrefix(a, "--host="):
 			o.Host = strings.TrimPrefix(a, "--host=")
+		case strings.HasPrefix(a, "--source="):
+			o.Source = strings.TrimPrefix(a, "--source=")
 		case strings.HasPrefix(a, "-"):
 			return fail(CodeUsage, "unknown option %q\n", a)
 		default:
@@ -603,6 +629,9 @@ func runLink(args []string) Result {
 	if manage.IsConnTestLink(link) {
 		// A Connection Test link from the Iran server: nothing is installed,
 		// the test tunnels run for a few minutes and the verdict is printed.
+		if o.Source != "" {
+			os.Setenv(manage.ConnTestSourceEnv, o.Source)
+		}
 		if !runConnTest(link) {
 			return Result{Code: CodeFailed}
 		}

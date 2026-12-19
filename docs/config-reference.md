@@ -12,14 +12,64 @@ go run ./tools/configref > docs/config-reference.md
 The prose pages under `docs/` explain what to *use* these for and which of
 them both ends have to agree on. This says what exists.
 
+## AWGConfig
+
+| Key | Type | Description |
+|---|---|---|
+| `accept_udp` | `bool` | AcceptUDP also forwards UDP on the configured ports. |
+| `address` | `string` | Address is this endpoint's unicast host prefix (/32 or /128). |
+| `bandwidth_mbps` | `int` | BandwidthMbps limits forwarded traffic, independent of routed IP traffic. |
+| `endpoint` | `string` | Endpoint is the listener's literal public IP:UDP-port on the dialling side. |
+| `interface` | `string` | Interface is the new exclusive bpawg-prefixed TUN interface. |
+| `keepalive` | `int` | Keepalive is the persistent keepalive period in seconds (0..120). |
+| `listen_port` | `int` | ListenPort is the public UDP port (nonzero for a listener). |
+| `max_connections` | `int` | MaxConnections bounds forwarded connections (zero is unlimited). |
+| `mtu` | `int` | MTU is the TUN MTU, validated with the worst-case outer IPv6 overhead. |
+| `obfuscation` | `AWGObfuscation` | Obfuscation contains the paired protocol header and padding parameters. |
+| `peer_address` | `string` | PeerAddress is the peer's unicast host prefix; the only installed route. |
+| `peer_public_key` | `string` | PeerPublicKey is the paired endpoint's public X25519 identity. |
+| `peer_setup_key` | `string` | PeerSetupKey is the generated peer identity kept only by a pair's creator for regenerating its setup link. It never appears in generic API JSON. |
+| `ports` | `[]string` | Ports are optional mappings through the peer host route, including TCP. |
+| `preshared_key` | `string` | PresharedKey is the independent shared 32-byte PSK. |
+| `private_key` | `string` | PrivateKey is this machine's canonical base64 X25519 private identity. |
+
+## AWGObfuscation
+
+| Key | Type | Description |
+|---|---|---|
+| `content_padding` | `int` | ContentPadding bounds extra data padding to fit the outer MTU budget. |
+| `h1` | `string` | H1 is the disjoint initiation header range. |
+| `h2` | `string` | H2 is the disjoint response header range. |
+| `h3` | `string` | H3 is the disjoint cookie header range. |
+| `h4` | `string` | H4 is the disjoint data header range. |
+| `header_protection_key` | `string` | HeaderProtectionKey is a canonical base64 shared 32-byte header key. |
+| `junk_count` | `int` | JunkCount is the bounded number of junk packets before a handshake. |
+| `junk_max` | `int` | JunkMax is the maximum junk packet length. |
+| `junk_min` | `int` | JunkMin is the minimum junk packet length. |
+| `s1` | `int` | S1 is initiation packet padding. |
+| `s2` | `int` | S2 is response packet padding. |
+| `s3` | `int` | S3 is cookie packet padding. |
+| `s4` | `int` | S4 is data packet padding. |
+
 ## Config
 
 | Key | Type | Description |
 |---|---|---|
+| `awg` | `AWGConfig` | AWG is the exclusive independent AmneziaWG engine, managed like other tunnels. |
 | `client` | `ClientConfig` | Client is the reverse tunnel's kharej end: it dials the server and delivers each connection to the service behind it. |
 | `direct` | `LegacyDirectConfig` | Direct is the [direct] stream tunnel, removed in v2.0.0. It is read only so that such a file is recognised and refused by name rather than read as empty; see config/legacydirect.go. |
+| `kernel` | `KernelConfig` | Kernel is the exclusive [kernel] engine: a standard Linux IP tunnel (fou-gre, xgre, gue-ipip, ipip or sit). See config/kernel.go. |
 | `l3` | `L3Config` | L3 is a direct layer-3 tunnel, and is present only in a configuration that asks for one. It shares nothing with Server and Client: a file without an [l3] table leaves this zero, L3.Enabled() reads false, and the reverse tunnel runs exactly as it always has. See config/l3.go. |
 | `server` | `ServerConfig` | Server is the reverse tunnel's Iran end: it listens for the client and exposes the forwarded ports. Present only in a configuration that asks for one; the three engines are mutually exclusive. |
+
+## EncryptionConfig
+
+| Key | Type | Description |
+|---|---|---|
+| `chameleon` | `[]string` | Chameleon is the covers "chameleon" picks among, each a cover alone (on the tunnel port) or cover:port (on a port of its own): see ChameleonCovers. Empty is every cover on the tunnel port. |
+| `encryption` | `string` | Encryption is "none" (or empty), "stealth", "stealth+", "shadow", "scrap", "sudoku", "ledger", "tide" or "chameleon". See EncryptionModes for which transport carries which. |
+| `shadow_sni` | `string` | ShadowSNI is the real site whose TLS handshake "shadow" borrows: the kharej names it in its ClientHello, the Iran server relays the handshake to it, so a probe sees that site's own certificate. |
+| `splash` | `bool` | Splash pads the first records of every connection to random sizes, so the handshake of whatever runs inside the tunnel cannot be read off the record lengths. Needs encrypted traffic: wss, wssmux, or an encryption. |
 
 ## KCP tuning
 
@@ -36,6 +86,27 @@ them both ends have to agree on. This says what exists.
 | `kcp_resend` | `int` | Resend is how many duplicate acknowledgements trigger a fast retransmit. |
 | `kcp_sndwnd` | `int` | SndWnd is the send window in packets. |
 
+## KernelConfig
+
+| Key | Type | Description |
+|---|---|---|
+| `accept_udp` | `bool` | AcceptUDP enables UDP alongside TCP on forwarded ports. |
+| `bandwidth_mbps` | `int` | BandwidthMbps caps forwarded traffic in Mbit/s; zero is unlimited. |
+| `gre_ignore_df` | `*bool` | GREIgnoreDF overrides xgre's local DF policy. Unset means true on Iran and false on Kharej; a peer link recomputes its own end's default. |
+| `id` | `uint32` | ID is the shared GRE key for fou-gre and xgre; zero derives one from Token. xgre takes the full 32-bit range so it can join an existing peer. |
+| `interface` | `string` | Interface names the tunnel device; empty derives a name from the token. |
+| `local_addr` | `string` | LocalAddr is this endpoint's IPv4 underlay address. |
+| `local_ip` | `string` | LocalIP is this endpoint's tunnel address with its prefix length. |
+| `max_connections` | `int` | MaxConnections caps simultaneous forwarded connections; zero is unlimited. |
+| `method` | `string` | Method is fou-gre, xgre, gue-ipip, ipip or sit. |
+| `mtu` | `int` | MTU is the tunnel interface MTU; zero means 1380, or 1472 for xgre. |
+| `peer_ip` | `string` | PeerIP is the peer's tunnel address, without a prefix. |
+| `port` | `int` | Port is the UDP port for fou-gre and gue-ipip; zero means 5555. |
+| `ports` | `[]string` | Ports lists the Iran-side forwarded ports. |
+| `remote_addr` | `string` | RemoteAddr is the peer's IPv4 underlay address. |
+| `role` | `string` | Role is iran or kharej. It is independent of which end connects. |
+| `token` | `string` | Token is a random shared value of at least 24 characters. It derives the interface name and the GRE key; it does not encrypt anything. |
+
 ## PckConfig
 
 | Key | Type | Description |
@@ -43,6 +114,13 @@ them both ends have to agree on. This says what exists.
 | `pck_flags` | `[]string` | PckFlags is the cycle of TCP flag combinations stamped on outgoing segments, one per packet, spelled as in tcpdump: ["PA"] is push+ack, the flags bulk data carries and the default. A longer cycle varies the pattern for a path that matches on it. Both ends may differ — each side only decides what it sends. |
 | `pck_gateway_mac` | `string` | PckGatewayMAC is the next hop's hardware address, used when frames are injected at the link layer. Empty means read it from the kernel's neighbour table, which is where it already is. Set it only where that lookup is wrong — some virtualised networks answer ARP with an address the hypervisor then rewrites. |
 | `pck_interface` | `string` | PckInterface pins the carrier to a named egress device. Empty — the normal case — lets the route to the peer choose, which is right on every host with one uplink and on most with several. |
+
+## SpeedConfig
+
+| Key | Type | Description |
+|---|---|---|
+| `speed` | `string` | Speed is "none" (or empty) or "stripe": every tunnel connection is carried over several TCP sockets at once, its bytes cut into numbered pieces each socket takes as it has room for them, and put back in order at the other end. It helps where a route throttles each flow on its own or loses packets; on a clean path it changes little. tcp and tcpmux only, with any encryption but tide. |
+| `stripe_conns` | `int` | StripeConns is how many sockets the kharej opens for each tunnel connection under stripe: 2 to 32, 0 for 8. Iran takes what comes. |
 
 ## [client.naive]
 
@@ -62,12 +140,12 @@ them both ends have to agree on. This says what exists.
 | `binary` | `string` | Binary is the absolute path to official Xray; the managed contract is tested with v26.3.27. |
 | `ca_file` | `string` | CAFile optionally adds a PEM trust anchor for XHTTP; normal TLS verification remains enabled. |
 | `host` | `string` | Host optionally overrides the XHTTP HTTP host; empty uses server_name. |
-| `mode` | `string` | Mode selects xhttp (verified TLS/HTTP2) or reality (RAW, REALITY and Vision). |
-| `path` | `string` | Path is an explicit non-root private XHTTP path shared by both helpers; unused by REALITY. |
-| `public_key` | `string` | PublicKey is the server's 32-byte unpadded base64url X25519 public key for REALITY. |
+| `mode` | `string` | Mode selects xhttp (verified TLS/HTTP2) or vision (RAW, REALITY and the Vision flow). |
+| `path` | `string` | Path is an explicit non-root private XHTTP path shared by both helpers; unused by Vision. |
+| `public_key` | `string` | PublicKey is the server's 32-byte unpadded base64url X25519 public key for Vision. |
 | `server` | `string` | Server is the outer Xray host:port; client.remote_addr remains the Iran loopback reverse listener. |
-| `server_name` | `string` | ServerName is the explicit DNS name for TLS verification or REALITY authentication. |
-| `short_id` | `string` | ShortID is the shared 16-character hexadecimal REALITY identifier. |
+| `server_name` | `string` | ServerName is the explicit DNS name for TLS verification or Vision's cover authentication. |
+| `short_id` | `string` | ShortID is the shared 16-character hexadecimal Vision identifier. |
 | `uuid` | `string` | UUID is one canonical UUID shared by the two helper accounts, separate from the reverse token. |
 
 ## [client]
@@ -94,15 +172,15 @@ them both ends have to agree on. This says what exists.
 | `mux_session` | `int` | MuxSession is how many multiplexed sessions the tunnel keeps open. Only the mux transports read it; a preset fills it in. |
 | `mux_streambuffer` | `int` | MaxStreamBuffer is the per-stream receive window, in bytes. Filled from a preset. |
 | `mux_version` | `int` | MuxVersion is the smux protocol version. Negotiated with the peer, so the two ends may differ and the lower wins. |
-| `naive` | `NaiveClientConfig` | Naive optionally reaches the loopback reverse target through a tunnel-owned official Chromium Naive helper; experimental and disabled when empty. |
+| `naive` | `NaiveClientConfig` | Native ([client.naive]) optionally reaches the loopback reverse target through a tunnel-owned official Chromium Naive helper; experimental and disabled when empty. |
 | `nodelay` | `bool` | Nodelay disables Nagle's algorithm on the tunnel's sockets. Off unless set; every preset sets it. It trades a little bandwidth for latency, which is what an interactive session wants and a bulk transfer does not notice. |
-| `peer_auth` | `string` | PeerAuth is "required" to refuse a peer on the handshake before v2.0.0 on the plain transports (tcp, tcpmux, ws, wsmux, udp). That handshake sends the token as it is and lets anything on the path pose as the other end. Empty still accepts such a peer, so a tunnel keeps working while its two servers are upgraded one after the other, until the other end has once proved itself the new way; from then on the old handshake is refused anyway (remembered beside this file). Setup Links from v2.0.0 write "required". |
+| `peer_auth` | `string` | PeerAuth is "required" to refuse a peer on the handshake before v2.0.0 on the plain transports (tcp, tcpmux, ws, wsmux, udp). That handshake sends the token as it is and lets anything on the path pose as the other end. Empty still accepts such a peer, so a tunnel keeps working while its two servers are upgraded one after the other, until the other end has once proved itself the new way; from then on the old handshake is refused anyway (remembered beside this file). Setup Links from v2.0.0 write "required". On tcp, tcpmux, ws, wss, wsmux and wssmux, "required" (or a peer seen to prove itself) makes this end use a handshake where the token never crosses the wire and every destination is sealed; an end that is neither keeps the plain engine's wire, which sends the token. |
 | `pprof` | `bool` | PPROF exposes Go's profiling endpoint on loopback. Off by default, and loopback-only on purpose: its heap dump contains this tunnel's token. |
 | `preset` | `string` | Preset records which performance profile the tuning values came from — balance, turbo or aggressive. A label: the engine reads the values, never this. |
 | `proxy` | `string` | Proxy routes the connection to the tunnel server through a local or nearby proxy, for a client that cannot open an arbitrary outbound connection itself. One URL: "socks5://127.0.0.1:1080" or "http://user:pass@10.0.0.1:8080". Empty means dial the server directly. |
 | `remote_addr` | `string` | RemoteAddr is the server's address and port, as the client dials it. The port must match the server's bind_addr. |
 | `retry_interval` | `int` | RetryInterval is how many seconds to wait before dialling again after a failed attempt. |
-| `simple_auth` | `bool` | SimpleAuth authorises a wss tunnel by the raw token instead of a proof bound to the TLS session. It exists for one deployment the binding otherwise makes impossible: a TLS-terminating reverse proxy — typically NGINX — in front of the tunnel, which holds a different TLS session from the client so a bound proof can never match. It is off by default because it hands the token to whoever terminates the TLS; turn it on only when a trusted proxy is doing so, and set it on both ends. |
+| `simple_auth` | `bool` | SimpleAuth authorises a wss tunnel by the raw token instead of a proof bound to the TLS session. It exists for one deployment the binding otherwise makes impossible: a TLS-terminating reverse proxy — typically NGINX — in front of the tunnel, which holds a different TLS session from the client so a bound proof can never match. It is off by default because it hands the token to whoever terminates the TLS; turn it on only when a trusted proxy is doing so, and set it on both ends. On the plain engine an end without peer_auth sends the token anyway, which such a proxy passes on; a strict end binds its proof like v2.0.0 and needs this set behind one, on both ends, though the token is still not sent. |
 | `skip_optz` | `bool` | SkipOptz stops the engine applying its own socket and sysctl tuning at start, for a machine whose tuning is managed elsewhere. |
 | `sniffer` | `bool` | Sniffer records per-port traffic for the monitor page. Off by default: it costs a write per connection. |
 | `sniffer_log` | `string` | SnifferLog is where the per-port traffic record is written. |
@@ -114,7 +192,7 @@ them both ends have to agree on. This says what exists.
 | `transport` | `TransportType` | Transport is the carrier this tunnel uses. Both ends must name the same one; see docs/transports.md for what each is for. |
 | `web_bind` | `string` | WebBind is the address the sniffer/monitor page listens on. It has no authentication of any kind and reports the host's CPU, memory, disk and network along with the tunnel's status and per-port traffic, so it defaults to 127.0.0.1 and is reached over an SSH tunnel: ssh -L 2060:127.0.0.1:2060 root@server Set it to 0.0.0.0 to serve it on every interface as it used to be, or to one address to serve it on a private network only. |
 | `web_port` | `int` | WebPort is the port the per-tunnel monitor page listens on. 0 turns it off. |
-| `xray` | `XrayClientConfig` | Xray optionally reaches the loopback reverse target through a restricted tunnel-owned XHTTP/TLS or RAW/REALITY helper. |
+| `xray` | `XrayClientConfig` | Xray optionally reaches the loopback reverse target through a restricted tunnel-owned XHTTP or Vision helper. |
 | `zero_copy` | `bool` | ZeroCopy lets the kernel move the bytes of forwarded connections directly between the two sockets, without them passing through this process. It is faster and it is the least proven path here, so it is off by default and turned on per tunnel. |
 
 ## [direct] — removed in v2.0.0, read only to refuse it
@@ -136,6 +214,7 @@ them both ends have to agree on. This says what exists.
 | `bandwidth_mbps` | `int` | BandwidthMbps caps total throughput across this tunnel, in megabits per second. 0 is unlimited. |
 | `carrier` | `string` | Carrier is the datagram transport underneath: "pck" (a different engine from the rest — see below), "sni" (pck, plus a TLS ClientHello naming an allowed domain at the start of the flow), "xdi" (inside ICMP echo) or "spoof" (raw IP with a forged source), all four Linux-only and needing CAP_NET_RAW; or "gre" / "ip6gre", kernel GRE over IPv4 or IPv6 endpoints, which is NOT encrypted. |
 | `encap` | `string` | Encap is always GRE now: four bytes, or eight with gre_key. "ipip" is still accepted and read as GRE, so a file written when there was a choice keeps working. One tunnel carries both IPv4 and IPv6. |
+| `fec_auth` | `bool` | FECAuth signs every data and parity frame with the tunnel token, so a forged one cannot spoil a group. It needs fec_data and fec_parity, costs 16 bytes of MTU, and both ends must set it the same. |
 | `fec_data` | `int` | FECData and FECParity add forward error correction to the carrier: for every FECData datagrams, FECParity extra ones are sent, and any FECParity of the group may be lost without losing anything. Both zero — the default — is no error correction. |
 | `fec_parity` | `int` | FECParity is how many parity packets accompany each group. Both ends must agree on this and on fec_data. |
 | `gre_key` | `uint32` | GREKey is the RFC 2890 key, letting more than one logical tunnel share a carrier. Zero omits the field. On the kernel GRE carriers it is the link's key, which both ends must share; the setup picks one per tunnel. |
@@ -154,6 +233,7 @@ them both ends have to agree on. This says what exists.
 | `pck_kcp_sndwnd` | `int` | PckKCPSndWnd is the ceiling of KCP's send window in packets. The engine moves the window below it by what it reads of the path's delay, so a larger figure does not queue more on a path that is full, but one that is too small is the speed limit: throughput is at most window x mtu / round-trip time. Zero takes the preset's. |
 | `pck_remote_targets` | `bool` | PckRemoteTargets, on the kharej side, lets the tunnel reach machines other than the kharej server itself. Off (the default), a forwarded port reaches only this server's own services — 127.0.0.1 and its own addresses — which is what the previous PCK's TUN device reached too. Turn it on only for a mapping that names another host ("443=10.0.0.5:443"). |
 | `peer_ip` | `string` | PeerIP is the other end's address on the tunnel. |
+| `port_protocol` | `string` | PortProtocol is what the mapped ports carry: "tcp", "udp" or "both". Empty falls back to accept_udp, as in files written before it. |
 | `ports` | `[]string` | Ports are forwarded port mappings served over the tunnel, in the same syntax as the reverse tunnel's: "443", "443=8443", "10000-10009", and "443=10.0.0.1:80\|10.0.0.2:80" for several backends. A target with no host of its own means PeerIP, which is what almost every mapping wants. |
 | `preset` | `string` | Preset is the name of the tuning profile the two keys below came from. It is a label: the engine reads the values, not this. |
 | `qdisc` | `string` | Qdisc is the queueing discipline on the interface, and is the setting that actually decides jitter. Empty takes fq_codel, which drops when packets start waiting instead of letting the queue grow into delay. |
@@ -161,6 +241,16 @@ them both ends have to agree on. This says what exists.
 | `sockbuf` | `int` | SockBuf sizes the carrier's socket buffers in bytes. Zero takes the carrier default of 4 MiB. |
 | `token` | `string` | Token is the shared secret. It is the only credential: the handshake derives its pre-shared key from it, and a peer without it is answered with silence. The kernel GRE carriers have no handshake and no secret, and need none. |
 | `txqueuelen` | `int` | TxQueueLen is how many packets the kernel may hold for the interface while the tunnel drains it. Deeper is not better — a queue is latency, and a full one is the jitter. Zero takes the default. |
+
+## [l3] — the MASQUE carrier
+
+| Key | Type | Description |
+|---|---|---|
+| `masque_ca` | `string` | CAFile is an optional PEM trust bundle for a private CA on the dialling side. Empty uses the system trust store. Certificate verification is always enabled. |
+| `masque_cert` | `string` | CertFile is the PEM certificate chain on the listening side. |
+| `masque_key` | `string` | KeyFile is the corresponding PEM private key on the listening side. |
+| `masque_server_name` | `string` | ServerName is the TLS hostname to verify when dialling. Empty uses addr's host. |
+| `masque_target` | `string` | Target is the listener's private loopback UDP address, identical on both ends. Empty takes 127.0.0.1:62101. Use a different port for each MASQUE tunnel. |
 
 ## [l3] — the spoof carrier
 
@@ -207,12 +297,12 @@ them both ends have to agree on. This says what exists.
 | `host` | `string` | Host is the optional shared XHTTP HTTP host; empty uses server_name. |
 | `key` | `string` | Key is the XHTTP PEM private key paired with certificate. |
 | `listen` | `string` | Listen is the public TCP host:port, separate from the loopback server.bind_addr. |
-| `mode` | `string` | Mode selects xhttp or reality and must match the client. |
-| `path` | `string` | Path is the private XHTTP path shared with the client; unused by REALITY. |
-| `private_key` | `string` | PrivateKey is the secret 32-byte unpadded base64url X25519 REALITY key. |
-| `server_name` | `string` | ServerName is the DNS name in the XHTTP certificate or REALITY target's TLS identity. |
-| `short_id` | `string` | ShortID is the shared 16-character hexadecimal REALITY identifier. |
-| `target` | `string` | Target is an explicit reachable TLS1.3/H2 host:port used as the REALITY cover endpoint; choose one you control. |
+| `mode` | `string` | Mode selects xhttp or vision and must match the client. |
+| `path` | `string` | Path is the private XHTTP path shared with the client; unused by Vision. |
+| `private_key` | `string` | PrivateKey is the secret 32-byte unpadded base64url X25519 Vision key. |
+| `server_name` | `string` | ServerName is the DNS name in the XHTTP certificate or Vision target's TLS identity. |
+| `short_id` | `string` | ShortID is the shared 16-character hexadecimal Vision identifier. |
+| `target` | `string` | Target is an explicit reachable TLS1.3/H2 host:port used as Vision's cover endpoint; choose one you control. |
 | `uuid` | `string` | UUID is the canonical VLESS account UUID shared with the client. |
 
 ## [server]
@@ -239,14 +329,15 @@ them both ends have to agree on. This says what exists.
 | `mux_session` | `int` | MuxSession is how many multiplexed sessions the tunnel keeps open. Only the mux transports read it; a preset fills it in. |
 | `mux_streambuffer` | `int` | MaxStreamBuffer is the per-stream receive window, in bytes. Filled from a preset. |
 | `mux_version` | `int` | MuxVersion is the smux protocol version. Negotiated with the peer, so the two ends may differ and the lower wins. |
-| `naive` | `NaiveServerConfig` | Naive optionally wraps the loopback TCP reverse listener in HTTP/2 with a tunnel-owned sing-box helper; experimental and disabled when empty. |
+| `naive` | `NaiveServerConfig` | Native ([server.naive]) optionally wraps the loopback TCP reverse listener in HTTP/2 with a tunnel-owned sing-box helper; experimental and disabled when empty. |
 | `nodelay` | `bool` | Nodelay disables Nagle's algorithm on the tunnel's sockets. Off unless set; every preset sets it. It trades a little bandwidth for latency, which is what an interactive session wants and what a bulk transfer does not notice. |
-| `peer_auth` | `string` | PeerAuth is "required" to refuse a peer on the handshake before v2.0.0 on the plain transports (tcp, tcpmux, ws, wsmux, udp). That handshake sends the token as it is and lets anything on the path pose as the other end. Empty still accepts such a peer, so a tunnel keeps working while its two servers are upgraded one after the other, until the other end has once proved itself the new way; from then on the old handshake is refused anyway (remembered beside this file). Setup Links from v2.0.0 write "required". |
+| `peer_auth` | `string` | PeerAuth is "required" to refuse a peer on the handshake before v2.0.0 on the plain transports (tcp, tcpmux, ws, wsmux, udp). That handshake sends the token as it is and lets anything on the path pose as the other end. Empty still accepts such a peer, so a tunnel keeps working while its two servers are upgraded one after the other, until the other end has once proved itself the new way; from then on the old handshake is refused anyway (remembered beside this file). Setup Links from v2.0.0 write "required". On tcp, tcpmux, ws, wss, wsmux and wssmux, "required" (or a peer seen to prove itself) makes this end use a handshake where the token never crosses the wire and every destination is sealed; an end that is neither keeps the plain engine's wire, which sends the token. |
+| `port_protocol` | `string` | PortProtocol is what the forwarded ports carry: "tcp", "udp" or "both". Empty falls back to accept_udp (true = both, otherwise tcp), which is how every file written before this key reads. See ForwardsUDP and ForwardsTCP. |
 | `ports` | `[]string` | Ports are the forwarded ports this server exposes, as "443", "8080=127.0.0.1:80", "443-450" or "10.0.0.5:443". See docs/port-mappings.md for every form. |
 | `pprof` | `bool` | PPROF exposes Go's profiling endpoint on 127.0.0.1:6060. Off by default and loopback-only: its heap dump contains this tunnel's token. |
 | `preset` | `string` | Preset records which performance profile the tuning values came from — balance, turbo or aggressive. A label: the engine reads the values, never this. Set by hand only if you want the menu to stop offering to change them. |
 | `proxy_protocol` | `bool` | ProxyProtocol prefixes each forwarded connection with a PROXY protocol header, so the service behind the tunnel sees the user's real address rather than the tunnel's. The service has to be configured to expect it. |
-| `simple_auth` | `bool` | SimpleAuth authorises a wss tunnel by the raw token instead of a proof bound to the TLS session. It exists for one deployment the binding otherwise makes impossible: a TLS-terminating reverse proxy — typically NGINX — in front of the tunnel, which holds a different TLS session from the client so a bound proof can never match. It is off by default because it hands the token to whoever terminates the TLS; turn it on only when a trusted proxy is doing so, and set it on both ends. |
+| `simple_auth` | `bool` | SimpleAuth authorises a wss tunnel by the raw token instead of a proof bound to the TLS session. It exists for one deployment the binding otherwise makes impossible: a TLS-terminating reverse proxy — typically NGINX — in front of the tunnel, which holds a different TLS session from the client so a bound proof can never match. It is off by default because it hands the token to whoever terminates the TLS; turn it on only when a trusted proxy is doing so, and set it on both ends. On the plain engine an end without peer_auth sends the token anyway, which such a proxy passes on; a strict end binds its proof like v2.0.0 and needs this set behind one, on both ends, though the token is still not sent. |
 | `skip_optz` | `bool` | SkipOptz stops the engine applying its own socket and sysctl tuning at start. For a machine whose tuning is managed elsewhere. |
 | `sniffer` | `bool` | Sniffer records per-port traffic for the monitor page. Off by default: it costs a write per connection and the page is reachable over SSH only. |
 | `sniffer_log` | `string` | SnifferLog is where the per-port traffic record is written. |
@@ -259,7 +350,7 @@ them both ends have to agree on. This says what exists.
 | `transport` | `TransportType` | Transport is the carrier this tunnel uses. Both ends must name the same one; see docs/transports.md for what each is for. |
 | `web_bind` | `string` | WebBind is the address the sniffer/monitor page listens on. It has no authentication of any kind and reports the host's CPU, memory, disk and network along with the tunnel's status and per-port traffic, so it defaults to 127.0.0.1 and is reached over an SSH tunnel: ssh -L 2060:127.0.0.1:2060 root@server Set it to 0.0.0.0 to serve it on every interface as it used to be, or to one address to serve it on a private network only. |
 | `web_port` | `int` | WebPort is the port the per-tunnel monitor page listens on. 0 turns it off. |
-| `xray` | `XrayServerConfig` | Xray optionally wraps the loopback reverse TCP listener in XHTTP/TLS or RAW/REALITY using a tunnel-owned official helper. |
+| `xray` | `XrayServerConfig` | Xray optionally wraps the loopback reverse TCP listener in XHTTP or Vision using a tunnel-owned official helper. |
 | `zero_copy` | `bool` | ZeroCopy lets the kernel move the bytes of forwarded connections directly between the two sockets, without them passing through this process. It is faster and it is the least proven path here, so it is off by default and turned on per tunnel. |
 
 ---
@@ -285,4 +376,4 @@ them both ends have to agree on. This says what exists.
 
 ---
 
-*Generated from `config/` on 2026-11-20. Last verified against Backpack v2.0.0.*
+*Generated from `config/` on 2026-12-15. Last verified against Backpack v2.1.0.*

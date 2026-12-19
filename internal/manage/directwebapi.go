@@ -52,6 +52,11 @@ type NewDirectTunnel struct {
 	// servers' real addresses in it.
 	PeerAddr string `json:"peerAddr"`
 
+	// IranAddr is this server's own address as the setup link names it, on the
+	// Iran side: the first of the two addresses the form asks for, before the
+	// kharej's. Empty takes this panel's address.
+	IranAddr string `json:"iranAddr"`
+
 	// GRELocal is this server's own address for a GRE link. Empty, the usual
 	// case, takes the source of the route to the other server.
 	GRELocal string `json:"greLocal"`
@@ -65,6 +70,9 @@ type NewDirectTunnel struct {
 
 	// AcceptUDP forwards UDP as well as TCP on those ports.
 	AcceptUDP bool `json:"acceptUdp"`
+	// PortProtocol is what those ports carry — "tcp", "udp" or "both" — and
+	// wins over AcceptUDP when sent.
+	PortProtocol string `json:"portProtocol"`
 
 	// LocalIP and PeerIP are the two ends of the private network. Empty picks a
 	// free /30, which is what the wizard does.
@@ -94,6 +102,7 @@ type NewDirectTunnel struct {
 	FEC       bool `json:"fec"`
 	FECData   int  `json:"fecData"`
 	FECParity int  `json:"fecParity"`
+	FECAuth   bool `json:"fecAuth"`
 
 	// MTU, MSSClamp and AutoMTU are set from the other side's setup link.
 	// Zero and nil keep the defaults.
@@ -116,6 +125,18 @@ type NewDirectTunnel struct {
 	// match. Zero omits it — except on GRE, where zero on the Iran side picks a
 	// free one, and the kharej side must be given Iran's.
 	GREKey uint32 `json:"greKey"`
+
+	// The MASQUE carrier's settings. Its listening end is Iran, which holds
+	// the certificate and key for the domain the kharej verifies: MasqueCert and
+	// MasqueKey are read on Iran only and must be files on this server. The
+	// target is private and must match on both ends; the server name and CA
+	// are the kharej's, and blank take the address it dials and the system
+	// trust store.
+	MasqueCert       string `json:"masqueCert"`
+	MasqueKey        string `json:"masqueKey"`
+	MasqueTarget     string `json:"masqueTarget"`
+	MasqueServerName string `json:"masqueServerName"`
+	MasqueCA         string `json:"masqueCa"`
 
 	// MaxConnections and BandwidthMbps cap the forwarded ports (0 = unlimited).
 	MaxConnections int `json:"maxConnections"`
@@ -162,6 +183,10 @@ func DirectCarriers() []map[string]string {
 		// The kernel's own GRE. One entry for both of its links: gre or ip6gre
 		// follows from the other server's address. It is the one carrier here
 		// with no encryption at all, and its description says so first.
+		// MASQUE is the one carrier whose Iran end LISTENS, because that is the
+		// end with the domain and the certificate. It needs no CAP_NET_RAW.
+		{"value": "masque", "label": "MASQUE", "masque": "1",
+			"desc": "real HTTP/3 (CONNECT-UDP) with a verified certificate — Iran listens and needs a domain; needs UDP to pass"},
 		{"value": "gre", "label": "GRE", "needsRoot": "1", "kernel": "1",
 			"desc": "kernel GRE — NOT encrypted: bare IP protocol 47, fast where the route passes it; run your own encryption inside"},
 	}
@@ -296,8 +321,17 @@ func CreateDirectTunnel(n NewDirectTunnel) (service string, active bool, err err
 	if err != nil {
 		return "", false, err
 	}
+	iranAddr := ""
+	if spec.Side == sideIran {
+		if iranAddr, err = cleanAddress("this server's address", n.IranAddr); err != nil {
+			return "", false, err
+		}
+	}
 	if err := writeDirectConfig(name, body); err != nil {
 		return "", false, err
+	}
+	if iranAddr != "" {
+		SetLinkDial(name, iranAddr, LinkEdge(name))
 	}
 	service = app.ServiceName(name)
 	if err := StartService(service); err != nil {
@@ -459,10 +493,18 @@ func (n NewDirectTunnel) spec() (l3Spec, error) {
 	}
 
 	// Iran reaches out; kharej waits. This is the whole of the direct/reverse
-	// difference at this layer.
+	// difference at this layer — except on MASQUE, where the end that waits has
+	// to be the one with the certificate, which is Iran.
+	dials := side == sideIran
+	if carrier == l3.CarrierMasque {
+		dials = side == sideKharej
+	}
 	addr := net.JoinHostPort("0.0.0.0", port)
-	if side == sideIran {
+	if dials {
 		host := strings.TrimSpace(n.PeerAddr)
+		if host == "" && carrier == l3.CarrierMasque {
+			return l3Spec{}, fmt.Errorf("the Iran server's domain is required on the kharej side — it is what the certificate is checked against")
+		}
 		if host == "" {
 			return l3Spec{}, fmt.Errorf("the kharej server's address is required on the Iran side")
 		}
@@ -501,6 +543,13 @@ func (n NewDirectTunnel) spec() (l3Spec, error) {
 		MaxConnections: n.MaxConnections,
 		BandwidthMbps:  n.BandwidthMbps,
 	}
+	if carrier == l3.CarrierMasque {
+		m, err := n.masqueConfig(side)
+		if err != nil {
+			return l3Spec{}, err
+		}
+		spec.Masque = m
+	}
 	findL3Preset(strings.ToLower(strings.TrimSpace(n.Preset))).apply(&spec)
 
 	if side == sideIran {
@@ -512,10 +561,17 @@ func (n NewDirectTunnel) spec() (l3Spec, error) {
 			return l3Spec{}, err
 		}
 		spec.AcceptUDP = n.AcceptUDP
+		if n.PortProtocol != "" {
+			if !config.ValidPortProtocol(n.PortProtocol) {
+				return l3Spec{}, fmt.Errorf("forwarded ports carry tcp, udp or both, not %q", n.PortProtocol)
+			}
+			spec.SetPortProtocol(n.PortProtocol)
+		}
 	}
 
 	if n.FECData > 0 && n.FECParity > 0 {
 		spec.FECData, spec.FECParity = n.FECData, n.FECParity
+		spec.FECAuth = n.FECAuth
 	} else if n.FEC {
 		plan := defaultL3FEC()
 		spec.FECData, spec.FECParity = plan.Data, plan.Parity
@@ -554,6 +610,37 @@ func (n NewDirectTunnel) spec() (l3Spec, error) {
 	return spec, nil
 }
 
+// masqueConfig is the MASQUE table this form describes, refused with the
+// engine's own wording when it could not run. The Iran end needs the
+// certificate and key files on this server; the kharej end needs none.
+func (n NewDirectTunnel) masqueConfig(side directSide) (config.MasqueConfig, error) {
+	m := config.MasqueConfig{
+		Target:     strings.TrimSpace(n.MasqueTarget),
+		ServerName: strings.TrimSpace(n.MasqueServerName),
+		CAFile:     strings.TrimSpace(n.MasqueCA),
+	}
+	if side == sideIran {
+		m.CertFile, m.KeyFile = strings.TrimSpace(n.MasqueCert), strings.TrimSpace(n.MasqueKey)
+		for _, f := range []string{m.CertFile, m.KeyFile} {
+			if f == "" {
+				continue
+			}
+			if _, err := os.Stat(f); err != nil {
+				return m, fmt.Errorf("MASQUE needs the certificate and key on this server: %v", err)
+			}
+		}
+	}
+	if err := m.Validate(side == sideIran); err != nil {
+		return m, err
+	}
+	if m.CAFile != "" && side == sideKharej {
+		if _, err := os.Stat(m.CAFile); err != nil {
+			return m, fmt.Errorf("the CA file is not on this server: %v", err)
+		}
+	}
+	return m, nil
+}
+
 // SuggestDirectPort offers a free port for the carrier, so the panel can fill
 // the field the way the wizard's Random button does.
 func SuggestDirectPort() string {
@@ -574,6 +661,11 @@ func SuggestDirectPort() string {
 // saying so — since v2.0.0 removed udp and quic it is the one change a tunnel
 // built on either needs before it can start again.
 type DirectSettings struct {
+	// IranAddr is this server's own address as the setup link names it, and
+	// PeerAddr the kharej's, on the Iran side (the end that dials).
+	IranAddr string `json:"iranAddr,omitempty"`
+	PeerAddr string `json:"peerAddr,omitempty"`
+
 	Name      string `json:"name"`
 	Side      string `json:"side"`
 	Carrier   string `json:"carrier"`
@@ -588,6 +680,8 @@ type DirectSettings struct {
 	Preset    string `json:"preset"`
 	Ports     string `json:"ports"`
 	AcceptUDP bool   `json:"acceptUdp"`
+	// PortProtocol is what the ports carry: "tcp", "udp" or "both".
+	PortProtocol string `json:"portProtocol"`
 
 	MaxConnections int `json:"maxConnections"`
 	BandwidthMbps  int `json:"bandwidthMbps"`
@@ -640,11 +734,18 @@ type DirectSettings struct {
 
 // DirectEdit is what the panel may change.
 type DirectEdit struct {
+	// PeerAddr moves an Iran-side tunnel to another kharej address (host alone
+	// keeps the port), and IranAddr is this server's own address as the setup
+	// link names it; "" clears it. Both are nil unless the form sent them.
+	PeerAddr *string `json:"peerAddr"`
+	IranAddr *string `json:"iranAddr"`
+
 	// Carrier moves the tunnel onto another carrier. Both ends must match, so
 	// the form says to change the other server too.
 	Carrier        *string `json:"carrier"`
 	Ports          *string `json:"ports"`
 	AcceptUDP      *bool   `json:"acceptUdp"`
+	PortProtocol   *string `json:"portProtocol"`
 	Preset         *string `json:"preset"`
 	MTU            *int    `json:"mtu"`
 	AutoMTU        *bool   `json:"autoMtu"`
@@ -677,6 +778,9 @@ func DirectSettingsOf(name string) (DirectSettings, error) {
 	if err != nil {
 		return DirectSettings{}, err
 	}
+	if s, ok := nativeSettings(name, cfg); ok {
+		return s, nil
+	}
 	if !cfg.L3.Enabled() {
 		// A [direct] stream tunnel has nothing left to edit: the engine is
 		// gone, and the panel says so in the engine's words.
@@ -685,7 +789,9 @@ func DirectSettingsOf(name string) (DirectSettings, error) {
 		}
 		return DirectSettings{}, fmt.Errorf("%q is not a direct tunnel", name)
 	}
-	return directSettingsFrom(name, cfg.L3), nil
+	out := directSettingsFrom(name, cfg.L3)
+	out.IranAddr = LinkDial(name)
+	return out, nil
 }
 
 // directSettingsFrom is the mapping, with no filesystem in it.
@@ -706,7 +812,8 @@ func directSettingsFrom(name string, l config.L3Config) DirectSettings {
 		// A removed carrier has no family of its own: it can be moved onto
 		// either of the other two kinds of tunnel, apart from GRE.
 		if family == "" {
-			if !l3.KernelCarrier(c["value"]) {
+			// Nor onto MASQUE, which needs a certificate an edit cannot supply.
+			if !l3.KernelCarrier(c["value"]) && c["value"] != l3.CarrierMasque {
 				carriers = append(carriers, c)
 			}
 			continue
@@ -731,7 +838,7 @@ func directSettingsFrom(name string, l config.L3Config) DirectSettings {
 		Name:       name,
 		Carriers:   carriers,
 		Unrunnable: unrunnable,
-		Side:       l3Role(l.Mode),
+		Side:       l3SideOf(l),
 		Carrier:    orDefault(l.Carrier, "udp"),
 		Encap:      l3EncapLabel(l),
 		Addr:       l.Addr,
@@ -744,13 +851,14 @@ func directSettingsFrom(name string, l config.L3Config) DirectSettings {
 		Preset:     orDefault(l.Preset, PresetTurbo),
 		Ports:      strings.Join(l.Ports, ", "),
 
-		AcceptUDP:      l.AcceptUDP,
+		AcceptUDP:      l.ForwardsUDP(),
+		PortProtocol:   l3PortProtocol(l),
 		MaxConnections: l.MaxConnections,
 		BandwidthMbps:  l.BandwidthMbps,
 
 		// The kharej side has no port list at all: every target arrives on the
 		// stream that asks for it, so what is forwarded is set on Iran.
-		HoldsPorts: !strings.EqualFold(strings.TrimSpace(l.Mode), "listen"),
+		HoldsPorts: l.OnIran(),
 
 		Spoof:   spoofOf(l.SpoofConfig),
 		Stealth: spoofStealthOn(l.SpoofConfig),
@@ -758,6 +866,9 @@ func directSettingsFrom(name string, l config.L3Config) DirectSettings {
 
 		Kernel: kernel,
 		GREKey: l.GREKey,
+	}
+	if l.OnIran() && !strings.EqualFold(strings.TrimSpace(l.Carrier), l3.CarrierMasque) {
+		ds.PeerAddr = strings.Trim(addrHost(l.Addr, l.Addr), "[]")
 	}
 	if pck {
 		// None of the TUN's settings is real for it, whatever the file still says.
@@ -800,6 +911,8 @@ func carrierFamily(carrier string) string {
 		return "kernel"
 	case carrier == l3.CarrierPck:
 		return "pck"
+	case carrier == l3.CarrierMasque:
+		return "masque"
 	case l3.KnownCarrier(carrier):
 		return "tun"
 	}
@@ -823,20 +936,46 @@ func offeredOnPanel(name string) bool {
 // pointers are for: a zero that means "set this to zero" and a zero that means
 // "the form did not ask" are otherwise the same value.
 func EditDirectSettings(name string, e DirectEdit) error {
+	var iran *string
+	if e.IranAddr != nil {
+		a, err := cleanAddress("the Iran address", *e.IranAddr)
+		if err != nil {
+			return err
+		}
+		iran = &a
+	}
+	_, body, err := directEditFiles(name, e)
+	if err != nil {
+		return err
+	}
+	if err := tunnelspec.ApplyBody(name, body, "panel edit"); err != nil {
+		return err
+	}
+	if iran != nil {
+		SetLinkDial(name, *iran, LinkEdge(name))
+	}
+	return nil
+}
+
+// directEditFiles is the tunnel's file as it is and as the edit would write it,
+// touching nothing: what EditDirectSettings applies and what the review of it
+// shows.
+func directEditFiles(name string, e DirectEdit) (before, after string, err error) {
 	// Read through the loader first: it is what refuses a name that is not a
 	// tunnel's, before the path is built from it.
-	if _, err := LoadTunnelConfig(name); err != nil {
-		return err
+	cfg, err := LoadTunnelConfig(name)
+	if err != nil {
+		return "", "", err
 	}
 	raw, err := os.ReadFile(app.ConfigPath(name))
 	if err != nil {
-		return err
+		return "", "", err
+	}
+	if body, ok, err := nativeEditBody(cfg, e); ok {
+		return string(raw), body, err
 	}
 	body, err := editedDirectBody(name, string(raw), e)
-	if err != nil {
-		return err
-	}
-	return tunnelspec.ApplyBody(name, body, "panel edit")
+	return string(raw), body, err
 }
 
 // editedDirectBody is the file the panel's edit writes, with no filesystem in
@@ -1047,6 +1186,11 @@ func applyDirectEdit(l config.L3Config, e DirectEdit) (config.L3Config, error) {
 		}
 		l.Carrier = carrier
 	}
+	if e.PeerAddr != nil {
+		if err := applyPeerAddrEdit(&l, *e.PeerAddr); err != nil {
+			return l, err
+		}
+	}
 	pck := strings.EqualFold(strings.TrimSpace(l.Carrier), l3.CarrierPck)
 	if pck {
 		if err := applyPckEdit(&l, e); err != nil {
@@ -1066,6 +1210,13 @@ func applyDirectEdit(l config.L3Config, e DirectEdit) (config.L3Config, error) {
 	}
 	if e.AcceptUDP != nil {
 		l.AcceptUDP = *e.AcceptUDP
+		l.PortProtocol = ""
+	}
+	if e.PortProtocol != nil && *e.PortProtocol != "" {
+		if !config.ValidPortProtocol(*e.PortProtocol) {
+			return l, fmt.Errorf("forwarded ports carry tcp, udp or both, not %q", *e.PortProtocol)
+		}
+		setL3PortProtocol(&l, *e.PortProtocol)
 	}
 	if pck && ((e.MTU != nil && *e.MTU != 0) || e.AutoMTU != nil) {
 		return l, fmt.Errorf("a PCK tunnel has no TUN device, so no MTU to set: " +
@@ -1140,7 +1291,7 @@ func applyDirectEdit(l config.L3Config, e DirectEdit) (config.L3Config, error) {
 // cannot quietly drop a spoof or pck profile.
 func directSpecFrom(name string, l config.L3Config) l3Spec {
 	side := sideIran
-	if strings.EqualFold(strings.TrimSpace(l.Mode), "listen") {
+	if !l.OnIran() {
 		side = sideKharej
 	}
 	return l3Spec{
@@ -1159,14 +1310,16 @@ func directSpecFrom(name string, l config.L3Config) l3Spec {
 		MTU:       l.MTU,
 		AutoMTU:   l.AutoMTU,
 		SockBuf:   l.SockBuf, MSSClamp: l.MSSClamp,
-		FECData: l.FECData, FECParity: l.FECParity,
+		FECData: l.FECData, FECParity: l.FECParity, FECAuth: l.FECAuth,
 		Preset: l.Preset, TxQueueLen: l.TxQueueLen, Qdisc: l.Qdisc,
 		Ports:          l.Ports,
-		AcceptUDP:      l.AcceptUDP,
+		AcceptUDP:      l.ForwardsUDP(),
+		UDPOnly:        !l.ForwardsTCP(),
 		MaxConnections: l.MaxConnections,
 		BandwidthMbps:  l.BandwidthMbps,
 		Spoof:          l.SpoofConfig,
 		Pck:            l.PckConfig,
+		Masque:         l.MasqueConfig,
 
 		PckConns: l.PckConns, PckKCPMode: l.PckKCPMode, PckKCPMTU: l.PckKCPMTU,
 		PckKCPSndWnd: l.PckKCPSndWnd, PckKCPRcvWnd: l.PckKCPRcvWnd, PckKCPBlock: l.PckKCPBlock,
@@ -1178,6 +1331,9 @@ func directSpecFrom(name string, l config.L3Config) l3Spec {
 // tunnel do not share.
 func familyChangeWhy(from, to string) string {
 	switch {
+	case from == "masque" || to == "masque":
+		return "MASQUE has Iran listening with a certificate for a domain, while the other carriers have Iran dial out, " +
+			"so a tunnel cannot be edited onto or off it; set it up anew on both servers"
 	case from == "pck":
 		return "PCK forwards ports over KCP and has no TUN device, while the other carriers run one, with " +
 			"a pair of tunnel addresses both servers must agree on, and an edit cannot make the other server agree"
@@ -1252,4 +1408,35 @@ func l3BlockOwner(addr string) string {
 		}
 	}
 	return ""
+}
+
+// applyPeerAddrEdit points an Iran-side tunnel at the kharej's new address, as
+// the menu's Edit → Kharej address does: a host alone keeps the port. A GRE link
+// has no port, and the new address's family decides which of its two links it is.
+func applyPeerAddrEdit(l *config.L3Config, in string) error {
+	in = strings.TrimSpace(in)
+	if in == "" || strings.Trim(addrHost(l.Addr, l.Addr), "[]") == strings.Trim(in, "[]") {
+		return nil // nothing asked, or the same address
+	}
+	if !l.OnIran() || strings.EqualFold(strings.TrimSpace(l.Carrier), l3.CarrierMasque) {
+		return fmt.Errorf("the kharej's address is kept on the Iran side, which dials it")
+	}
+	if l3.KernelCarrier(l.Carrier) {
+		host := strings.Trim(in, "[]")
+		carrier, err := greCarrierForHost(host, "")
+		if err != nil {
+			return err
+		}
+		if carrier != l.Carrier {
+			l.GRELocal = ""
+		}
+		l.Addr, l.Carrier = host, carrier
+		return nil
+	}
+	addr, err := withPeerHost(l.Addr, in)
+	if err != nil {
+		return err
+	}
+	movePeer(l, addr)
+	return nil
 }

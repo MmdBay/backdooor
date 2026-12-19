@@ -164,7 +164,7 @@ func TestAnUnreachablePathDoesNotHoldTheOtherFamilyForTheJoinTimeout(t *testing.
 func TestIPv6RawCarriersAreSkippedBeforeStartingAnEngine(t *testing.T) {
 	ctRequireIPv6(t)
 	previous := connTestReverse
-	connTestReverse = []string{"pck"}
+	connTestReverse = []string{"pck", "xdi"}
 	defer func() { connTestReverse = previous }()
 	s, _, err := StartConnTestIran(ConnTestOptions{Host: "::1", Direct: true, SpoofSrc: ConnTestSpoofSource})
 	if err != nil {
@@ -172,7 +172,12 @@ func TestIPv6RawCarriersAreSkippedBeforeStartingAnEngine(t *testing.T) {
 	}
 	defer s.Close()
 	for _, c := range s.cases {
-		raw := c.kind == "spoof" || c.tr == "pck" || c.tr == "sni" || c.tr == "xdi"
+		// xDi, direct and reverse, runs over ICMPv6; the other raw carriers
+		// do not.
+		raw := c.kind == "spoof" || c.tr == "pck" || c.tr == "sni"
+		if !raw && strings.Contains(c.skip, "IPv6 is not supported") {
+			t.Errorf("%s/%s runs over IPv6 and was skipped as if it did not: %s", c.kind, c.tr, c.skip)
+		}
 		if raw && !strings.Contains(c.skip, "IPv6 is not supported") {
 			t.Errorf("%s/%s not explicitly unsupported: %s", c.kind, c.tr, c.skip)
 		}
@@ -190,6 +195,7 @@ func TestBothFamiliesCarryRealTrafficThroughOneLinkInSequence(t *testing.T) {
 		t.Skip("builds the real tunnel engine")
 	}
 	ctRequireIPv6(t)
+	speedStagesUpTo16(t) // as in the loopback test: the climb is not what this is about
 	bin := filepath.Join(t.TempDir(), "backpack")
 	build := exec.Command("go", "build", "-o", bin, "../..")
 	build.Stderr = os.Stderr
@@ -201,7 +207,10 @@ func TestBothFamiliesCarryRealTrafficThroughOneLinkInSequence(t *testing.T) {
 	connTestSoak = 2
 	connTestBinary = func() (string, error) { return bin, nil }
 	defer func() { connTestReverse, connTestSoak, connTestBinary = previous, soak, binary }()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	// Two families of four carriers each, measured one after the other, take
+	// about three minutes under the race detector on a CI runner; the budget
+	// is for a run that hangs, not for one that is slow.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	suite, raw, err := StartConnTestSuite(ConnTestOptions{Context: ctx}, []string{"127.0.0.1", "::1"})
 	if err != nil {

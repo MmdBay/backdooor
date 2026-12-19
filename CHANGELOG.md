@@ -2,6 +2,291 @@
 
 All notable changes to Backpack are documented here.
 
+## v2.1.0 — 2026-12-19
+
+### Changed
+
+- **AmneziaWG and kernel tunnels are in Direct, with the other carriers.** The web panel's Add a tunnel offers AmneziaWG and each kernel method in the Direct carrier list (Iran side, with their own fields) instead of a separate header button, and the menu's Setup Iran / Setup Kharej ask Reverse or Direct, with AmneziaWG and Kernel Tunnel in the Direct carrier list. `sudo backpack addtunnel '<setup link>'` is a short form of `link apply`.
+- **The Sponsored box now comes from this repository.** The manifest is `img/ad.json` and the image it names sits next to it, fetched from `raw.githubusercontent.com` (HTTPS) instead of a fixed IP address, so changing the image, link or title is a commit, not a release. A panel that cannot reach GitHub directly still fetches it through the tunnel relay, as before; the cached copy stays when neither works. A test checks that the published manifest and image stay valid.
+- **tcp, tcpmux, ws, wss, wsmux and wssmux run the plain engine**
+  (`internal/plain`), a port of an AGPL-3.0 engine with its wire, handshake
+  and signals. Turbo on these six is that engine's default config. An updated
+  end still makes a tunnel with a v2.0.0 one: it notices, runs v2.0.0's engine
+  for that tunnel, and both move to the plain engine once the other end is
+  updated (`.<name>.compat` beside the config on the Iran server).
+- **The plain handshake carries the token as it is** on tcp, tcpmux, ws and
+  wsmux, as that wire does. Set an encryption to keep it off the wire (below).
+- **WSS answers a request without the token with `401`.** The nginx decoy
+  page was v2.0.0's WSS engine. `encryption = "scrap"` on tcp and tcpmux
+  answers as nginx.
+- **Log lines say what happened and what to do**, with the original line kept
+  after them (`[detail: …]`).
+- **REALITY / Vision is now called Vision**, in the menus, the panel, the
+  Connection Test, the docs and the config (`mode = "vision"`). A config or
+  setup link that says `"reality"` still reads as Vision.
+- **Vision's setup asks only for the cover site.** It finds the Xray helper,
+  picks the local engine port and generates the identity itself. The UUID,
+  key and Short ID can still be changed when editing an existing tunnel.
+- **Naive / HTTP2 and XHTTP / TLS are now called Native and XHTTP.** Their
+  setup is Vision's: Iran asks only for the certificate (a private one is
+  made by default and the setup link carries it) and, on XHTTP over an IP, a
+  TLS name it suggests. The helper, local port, password, UUID and path are
+  made for you; Edit offers to change them.
+
+### Added
+
+- **An Assistant page, and `backpack --mcp`, let an AI assistant read both ends of your tunnels.** `backpack --mcp` answers an assistant over standard input and output (the Model Context Protocol); the assistant starts it itself, over ssh for the other server, so nothing new is exposed — no port, no token. Add the Iran server and the kharej server as two entries and it reads both sides of one tunnel together. When the Iran server cannot be reached from outside, `sudo backpack assistant enable --tunnel NAME` there and `sudo backpack assistant join CODE` on the kharej server link them through that tunnel (one loopback forwarded port, a shared secret): the assistant then asks the Iran server the same questions with `server: iran`. Every tool only reads: the report, the Diagnosis findings, one path analysis of a tunnel's far end, and a tunnel's journal. By default it is shown tunnel-1, tunnel-2… and the host part of every address hidden; `--mcp-unmasked` turns that off. The page gives the configuration to paste for Claude Desktop and the commands for Claude Code.
+- **A Report card on Manage builds a text to send to whoever helps you.** It lists the tunnels with their ping, jitter, loss and resend figures and both ends' addresses, what went wrong and when (from the Diagnosis record) and the last path analysis. It can be copied or saved as a file; by default tunnel names become tunnel-1, tunnel-2 and the host part of every address is hidden, leaving the network that shows the provider. Nothing is sent from the panel: the report is read first, and where it goes is decided by the person reading it.
+- **A Path analysis page, beside the Connection Test, says why a route fails.** Pick the far end of a tunnel, or type an address and port, and the panel measures the way there from this server — an echo series, fifteen TCP connections to the tunnel port with each outcome named, a few other ports on the same address, the packet size the path carries (Linux) and whether this server's DNS agrees with a public resolver — and reads them together into findings: a blackholed address, one silent port, refusals that look like injected resets, intermittent drops, a narrow path, rewritten DNS, each with what to do. Verdicts are worded as what the evidence resembles; a filter cannot be seen from outside. The report can be copied as text with the host part of every address hidden.
+- **A Diagnosis card on the panel's Manage page records what went wrong, when, and why.** A background watcher writes a finding when a tunnel goes down (with the reason it could read, and the firewall change just before it if there was one), comes back, restarts (saying whether the watchdog did it), spends a stretch resending more than five percent of what it sends, or when the firewall rules change — with the added and removed rules, whether they name a tunnel's port and whether they drop or limit traffic. Each finding carries the facts it rests on, and says so when no cause could be worked out. The list can be copied as text for a bug report or cleared. The firewall is read with nft or iptables-save, which needs root; without it changes to the firewall are not watched and the pane says so.
+- **Each tunnel card shows what the tunnel had to send again, as a percentage and in bytes.** The kernel counts, per TCP connection, the segments it sent and the ones it resent; the panel adds up what grew, every ten seconds, whether or not a browser is open, and keeps the total across restarts. A KCP tunnel shows KCP's own count. It is labelled "resent" because it is the nearest a server can read to packets lost on the path, not a count of packets the path dropped; it appears after about two thousand segments, and bytes only where the kernel reports them. Raw datagram and kernel tunnels have no such counter and show nothing.
+- **Every tunnel card in the panel shows both servers' addresses, and how steady the path is.** The card names the Iran and the Kharej address (this server's own and the far end's, each on its own side), and under the ping it shows jitter and loss read from the last few minutes of probes of the far end (while the panel is open), or the kernel's own round-trip variation on the live socket where the server holds one. Nothing is shown until there are enough answers, and loss is the share of probes that got no reply, not what the tunnel's own traffic dropped.
+- **A server with several addresses can choose which one it leaves by, in every place.** The kharej's Edit (menu and panel) has the interface and the source address next to the Iran address, a Connection Test run on the kharej asks which of this server's addresses the test leaves by (only when there is more than one; or `--source IP` / `BACKPACK_TEST_SOURCE`), and `link apply` takes `--source IP` to build the tunnel pinned to one. A panel Edit keeps the proxy, edge IP and backup addresses the tunnel already has. Reported in #205.
+- **Setup asks for both servers, in one order, for every transport, and keeps them in the setup link.** The Iran wizards (reverse and direct, in the menu and the panel's Add form) ask the tunnel's name, then this server's address, then the kharej's, then the port. The kharej's own address travels in the link, and a kharej that has that address leaves by it, so a server with several addresses uses the one meant; an address that is not on the machine is ignored rather than breaking the tunnel. Both addresses can be changed afterwards, in the menu's Edit and the panel's Edit, on the Iran side (the kharej side already had its two as the server address and the source address). The kharej wizard says which address it leaves by.
+- **The MASQUE carrier can be set up from the menu and the panel.** It was config-file only. Iran listens (it holds the domain and the certificate and key) and the kharej dials, the other way round from every other direct carrier; the menu has a short flow for it, the Add form has its fields, and the Iran server's setup link carries the domain to verify, the port, the token and the private target but never the certificate or key. Tools that show which server a tunnel is now ask the geography (`L3Config.OnIran`) instead of the `mode`, so a MASQUE tunnel is listed on the right side. A tunnel cannot be edited onto or off MASQUE.
+- **AmneziaWG and kernel tunnels can be created from the panel.** The panel could show, edit and share both, but only the menu could make one. An *AmneziaWG / kernel…* button on the Tunnels screen makes the Iran end in two boxes and opens the Share screen for the kharej's setup link; it writes the tunnel with the same routine as the menu. Tests cover the form-to-config step for each kind and the refusals.
+- **Strict peer authentication can be switched from the menu and the panel.** `peer_auth = "required"` was written by setup links and could not be turned on or off anywhere else. *Edit → Strict Peer Authentication* in the menu, the panel's card menu, and the Add form's Connection drawer now have it, on the transports with the proof handshake, with a warning that an older other end is locked out while it is on.
+- **The panel reviews an edit before saving it.** The menu's *Review Changes* (each setting, before and after, credentials hidden) had no panel side: *Save* on the Edit screen restarted the tunnel at once. It now asks the server what the edit would change, shows that list, and saves on *Save and restart*; an edit that changes nothing says so. Nothing is written by asking.
+- **Server tuning from the menu and the panel.** The high-concurrency profile (`backpack tune high-concurrency`) had no menu entry and no panel control, and the panel had no Optimize at all. *Optimize* in the menu now has *Apply Network Optimizations* and *High-Concurrency Profile* (on/off), and *Manage* in the panel has a *Server tuning* card with the same two actions. All three call one routine.
+- **Ping all in the menu and the panel.** *Manage → Ping All* in the menu and a *Ping all* button above the panel's tunnel cards measure the path to every tunnel's far end and list one line a tunnel, as the Telegram bot's *Ping all* did alone before. All three share one routine, so tunnels that share a server are measured once everywhere.
+- **The tunnel list is gathered once for requests that arrive together.** Every open tab, the Telegram bot and the overview poll `/api/tunnels`, and each answer read every config file and asked systemd and the socket table about every tunnel. Requests that arrive while a gathering is running now share the next one, which starts after they arrived, so nothing is answered with a result older than the request and a tunnel started a moment ago is never reported stopped. There is no cache and no lifetime.
+- **The panel shows the saved Connection Tests.** *Earlier tests* under the Connection test compares each transport across every saved test (steady runs, loss, RTT, median speed), as the menu's *Test history → Compare* and `backpack test compare` do. Tests were saved from the panel and could only be read from the terminal.
+- **Change the Iran server's address, or add a backup one, from the panel.** On a kharej reverse tunnel's card, the ⋯ menu has *Change Iran address…* and *Add backup Iran address…*. Each asks for one value, keeps the tunnel's port, refuses what is not an address or what the tunnel already has, and restarts the tunnel once. The same two changes were only on the Edit form before, among every other field.
+- **Connection Test gaming mode.** *Measure → Gaming* in the menu, and *Gaming* in the panel's form, run the test for latency instead of throughput: every transport is echoed ten times a second for thirty seconds, no speed test runs (about two minutes in all), each row shows round trip, jitter, the worst echo and loss, a transport is good with at most one echo in a hundred lost, and the recommendation is the lowest latency (average round trip, plus twice the jitter, plus ten milliseconds per percent lost) rather than the fastest. It combines with choosing transports. The kharej needs no change. Asked for in the channel.
+- **The Connection Test can be limited to the transports you choose.** The menu asks *All* or *Only Some* after the preset and takes a list (`tcp, wsmux, kcp`; `direct/pck` for one kind of a name that reverse and direct share); the panel's form has an *Only some* switch with a tick box per transport. A few transports take minutes where the full test takes most of an hour. A name that is not a transport is refused with the choices instead of testing nothing, and so is choosing only direct transports with direct tests off. The kharej needs no change: it builds what the Iran side started. Asked for in the channel.
+- **The Telegram bot can ping every tunnel at once.** **Tunnels → Ping all** measures the TCP latency and loss to each tunnel's far end, probing each distinct address once and a few at a time, and lists them with a green, yellow (some loss) or red (no reply) dot; a tunnel with no connected peer is shown as not connected. It draws first and measures afterwards, like the single-tunnel Ping. Suggested in the channel.
+- **The panel has a quick Add port.** The **⋯** menu on a server-end tunnel's card has **Add port…**: a box with one field takes `8443` (the same port on the other end), `8443=127.0.0.1:80`, or several, and adds them to the tunnel's forwarded ports without opening the Edit form or retyping the list. A port the tunnel already forwards is refused in the box. It makes the same edit call the Edit dialog makes, so the tunnel restarts once. Suggested in the channel.
+- **The README names its sponsor.** A "This project is sponsored by" banner (`img/banner.gif`, linking to cloudsnap.cloud) sits above "Configure the Iran server" in the English, Russian and Persian READMEs. Replacing the file in `img` changes it everywhere.
+- **Experimental family, with Sudoku:** Stealth written as printable text,
+  for paths that flag traffic for looking fully encrypted. A transport in
+  the menus, panel, cards and Connection Test; tcpmux with
+  `encryption = "sudoku"` underneath. Ported from Xray-core's
+  `finalmask/sudoku` (MPL-2.0).
+- **Ledger, in the Experimental family:** the kharej looks like a log agent
+  shipping NDJSON to a collector on Iran — HTTP POSTs in batches of 1–8 MB on
+  one keep-alive connection — with Stealth inside the log lines. Without the
+  token the port answers as an ingest API (JSON 404/401, 400).
+- **Tide, in the Experimental family:** Ledger with the directions apart.
+  Four log-shipper connections carry kharej → Iran, and one configuration
+  watch carries Iran → kharej for all of them, so no connection is heavy both
+  ways. Each of the four is its own pooled tcpmux connection.
+- **Chameleon, in the Experimental family:** every connection picks a cover —
+  Sudoku, Sudoku's low-entropy layout, Ledger or Stealth+ — never the same
+  one twice running. The wizard gives Ledger the tunnel port and the other
+  three ports of their own, or all four one port, where Iran tells them apart
+  by their first bytes. Each pooled connection takes new streams for 2–30
+  minutes, then closes once its streams end while a fresh one replaces it.
+- **`fec_auth`** on direct tunnels with error correction: every data and parity
+  frame is signed, so a forged one is dropped. The idea is from Hoseyn's fork
+  ([dr-hoseyn/BackPack](https://github.com/dr-hoseyn/BackPack)).
+- **Speed: Stripe** (`speed = "stripe"`, `stripe_conns`): every tunnel
+  connection on tcp and tcpmux is carried over several sockets (8 by
+  default), its bytes in numbered pieces put back in order at the other end.
+  A piece stuck on a slow socket is sent again on another, and a socket that
+  dies is replaced. For routes that throttle each connection or lose packets.
+  Asked at setup and in Edit, in the panel, carried by the setup link, and
+  in the Connection Test as TCP MUX + Stripe. See docs/speed.md.
+- **Encryption on the stream transports:** `encryption = "stealth"`,
+  `"stealth+"` or, on tcp and tcpmux, `"scrap"`, and `splash = true`. Asked at
+  setup and in Edit; both ends must match. See docs/encryption.md.
+- **`backpack tune`**: an opt-in high-concurrency profile for servers that run
+  out of source ports (`high-concurrency`, `restore`), and `path-mtu` to clamp
+  a tunnel's MSS from a measured path. From Hoseyn's fork
+  ([dr-hoseyn/BackPack](https://github.com/dr-hoseyn/BackPack)).
+- **The menu's Edit shows what will change before it writes**, with
+  credentials hidden, and can be cancelled. The panel does not show this yet.
+  The idea is from Hoseyn's fork
+  ([dr-hoseyn/BackPack](https://github.com/dr-hoseyn/BackPack)).
+- **Updates can check that traffic still passes.** Name an HTTP address behind
+  a tunnel in `update-health.json` and an update that stops it rolls back. From
+  Hoseyn's fork ([dr-hoseyn/BackPack](https://github.com/dr-hoseyn/BackPack)).
+- **`port_protocol = "tcp" | "udp" | "both"`** on every reverse transport and
+  on direct tunnels, asked at setup.
+- **Forwarded UDP on tcpmux, ws, wss, wsmux and wssmux.**
+- **Connection Test history.** Finished tests are kept and compared: under
+  **Connection Test → History** and in `backpack test history|compare`. From
+  Hoseyn's fork ([dr-hoseyn/BackPack](https://github.com/dr-hoseyn/BackPack)).
+- **xDiRvs:** xDi as a reverse transport (`transport = "xdi"`), in the ICMP
+  family of the setup menu.
+- **xDi over IPv6** (ICMPv6), direct and reverse: an IPv6 address picks it, and
+  an xDiRvs server binds `[::]:<port>`. The Connection Test runs both on an
+  IPv6 path.
+- **PROXY protocol on xDiRvs.**
+- **Backpack installs the HTTPS helpers itself** (Xray, sing-box and
+  NaiveProxy), so `BP_HELPERS` is optional: in the wizard, the panel, a setup
+  link, the Connection Test, and when a tunnel starts without its helper. It
+  is the release `install.sh` pins, refused unless its checksum matches.
+  Offline, it takes the archive copied into `/root/BackPack`.
+- **A failed Connection Test row says why:** the Iran engine's last error,
+  a kharej that reached Iran but never heard back, and, for a UDP, ICMP, GRE
+  or raw carrier, a firewall on either server that drops what it was not
+  told to let in, or an Iran server that answers from another address than
+  the one the kharej dials. The speed test's first stage gets a second try and more
+  time to open its connections, so one reset connection, or a path the
+  earlier speed tests loaded, does not fail the tunnel.
+- **The Connection Test no longer skips Native, XHTTP and Vision on an Iran
+  server without their helpers.** It installs them, and when Iran cannot reach
+  GitHub the kharej fetches the pinned releases and hands them over; Iran
+  installs one only if its checksum matches. Vision also tries more cover sites
+  before it gives up.
+- **Encryption inside Native, XHTTP and Vision:** `encryption = "stealth"` or
+  `"stealth+"` runs end to end inside the helper, so it relays only ciphertext. Asked at
+  setup and in Edit, in the panel too, and carried by the setup link.
+- **Connection Test:** xDiRvs is tested, and the speed test climbs 4 → 16 → 32
+  → 64 connections while each step is at least 10% faster, so the maximum is
+  the path's. About 25–60 s per healthy tunnel.
+- **MASQUE carrier:** `carrier = "masque"` in `[l3]` carries the tunnel in
+  HTTP Datagrams of a real HTTP/3 CONNECT-UDP request over QUIC with verified
+  TLS. It opens a plain UDP socket (no `CAP_NET_RAW`) and needs a certificate
+  on the listening end. Datagram only; no TCP fallback. Not in the menus yet.
+  Ported in part from Hoseyn's fork
+  ([dr-hoseyn/BackPack](https://github.com/dr-hoseyn/BackPack)). See
+  `docs/masque-carrier.md`.
+- **The kernel tunnel wizard and edit menu now handle xgre.** Setup asks for the whole 32-bit GRE key (decimal or 0x hex) and defaults the MTU to 1472; edit changes the key and the local DF policy; the Connection Test row is named Kernel xGRE. The key and policy travel in the setup link, and each end still computes its own DF default. Ported in part from the dr-hoseyn/BackPack fork (Hoseyn).
+- **Kernel tunnels gain xgre,** plain GRE with the whole 32-bit key, a fixed TTL, the inner TOS and no path-MTU discovery, for joining an existing GRE peer. The key and `gre_ignore_df` are set on the tunnel; the sysctls it needs are set on its own interface only. Ported in part from the dr-hoseyn/BackPack fork (Hoseyn).
+- **Kernel tunnels:** a `[kernel]` table runs one of four standard Linux IP
+  tunnels, `fou-gre`, `gue-ipip`, `ipip` or `sit`, as the kernel's own
+  devices set up with `ip`. Unencrypted by design; the interface and route
+  are tagged as the tunnel's and removed on stop, and an interface that is not
+  ours is never touched. Ported in part from Hoseyn's fork
+  ([dr-hoseyn/BackPack](https://github.com/dr-hoseyn/BackPack)). See
+  `docs/kernel-tunnels.md`.
+
+- **The panel shows and edits AmneziaWG and kernel tunnels** (forwarded ports, TCP/UDP, limits, and the MTU of a kernel tunnel). What the two ends must agree on is never edited on one end alone. Partly ported from the dr-hoseyn/BackPack fork.
+- **The Connection Test measures AmneziaWG and the four kernel methods** as extra direct rows (`awg`, `kernel-fou-gre`, `kernel-gue-ipip`, `kernel-ipip`, `kernel-sit`). They need root on both servers, are skipped otherwise, and are never the recommended tunnel. Partly ported from the dr-hoseyn/BackPack fork.
+- **AmneziaWG and kernel tunnels can be set up from the menu and a setup link.** Setup Iran and Setup Kharej offer AmneziaWG and Kernel Tunnel (fou-gre, gue-ipip, ipip, sit); Iran prints a setup link and `backpack link apply` builds the other end. The peer link carries the peer's own identity only, never the listener's private key. Tunnels of both kinds are edited from the tunnel menu (forwarded ports, UDP, and for kernel the MTU and port). Partly ported from the dr-hoseyn/BackPack fork.
+### Fixed
+
+- **A panel opened over a carrier-grade-NAT or Defense-block address no longer puts it in setup links.** The server's own public address already skips those ranges (#130), but the setup-link host was taken from the address the browser used to reach the panel whenever it was not a private range, so a panel opened at 11.76.0.1 or 100.64.x still wrote that into the link. It now goes through the same test.
+- **The wire-compatibility test no longer fails when the server gives up on a waiting user.** A user waits at most three seconds for a stream; on a loaded runner, with thirty-odd binaries starting at once, the extra sessions can take longer, and the server closes the connection with nothing sent. The test now opens another connection, as a user's program would, and still fails on data that comes back different. Seen on `new server, old client / wsmux`.
+- **`backpack help` prints the command list.** The command was handled but never reached: `main` asks the command package which words are its own, and `help` was not one, so it asked for root and opened the menu. `-h` and `--help` still print the program's flags.
+- **A saved gaming test is no longer counted with the full tests.** *Compare* grouped a gaming run (99% of 300 echoes, no speed test) with full runs of the same preset, so "steady 3/4 runs" mixed two different judgments. A gaming run is now saved under its own preset (`<preset>+gaming`) and compared with other gaming runs only.
+- **Two timing-sensitive tests no longer fail on a loaded runner.** `TestBothEndsOnTheV2EngineCarryATunnel/wsmux` (a concurrent connection timed out) and `TestAServerOutlivesItsClientsWithoutLeaking/wsmux` (a transfer cut with an EOF right after a client came up) both sent one transfer that landed on a mux session still settling. Each now retries for up to 40 seconds, as a user's application would; a payload that comes back changed is still reported at once. Tests only; no product change.
+- **A backup taken while the panel is collecting metrics no longer fails or archives half-written files.** The config directory is live: the metrics writers publish a file by writing `<name>.json.tmp` and renaming it. The backup listed the directory and read it later, so a file renamed in between failed the whole backup, the temporary half was archived as if it were configuration, and a file replaced between its stat and its read left a header for the old size in front of the new content. The backup now skips the temporary half, treats a file that vanished as already gone, and writes each file's header and bytes from one open file. Found by comparing with the dr-hoseyn/BackPack fork (Hoseyn).
+- **Changing the panel's path, port or password from the menu says so when the panel did not restart.** The setting is saved and the panel is restarted to apply it, but a failed restart was ignored, so the menu printed the new address while the panel kept answering on the old one until someone restarted it by hand. The menu now reports that it was saved but not applied, and the command to run. Reported in the channel.
+- **A renewed TLS certificate is picked up when only the key changed, when the replacement is older, and when it lands during a reload.** The reloader compared the certificate file's modification time with `After`, so a key rotated on its own, a replacement carrying an older time, or a file replaced between being read and being stamped was ignored until a restart. It now compares the time and size of both files, taken before they are read, and tries again on the next handshake after a failed reload. Found by comparing with the dr-hoseyn/BackPack fork (Hoseyn).
+- **Dropping a local connection with no socket behind it no longer panics.** The pairing loop closed the connection without checking it was set; it now skips the close and still gives the connection slot back. Found by comparing with the dr-hoseyn/BackPack fork (Hoseyn).
+- **The status table's transport column fits kernel tunnel names.** The column was a fixed eight characters wide, so a row holding `kernel/fou-gre` pushed its state and ports out of line. The column is now as wide as the longest transport in the list, and no narrower than before. Found by comparing with the dr-hoseyn/BackPack fork (Hoseyn).
+- **A tunnel port bound as the run ends is closed instead of leaked.** If the run was cancelled while the bind for the tunnel's own port was in flight, the listener it won was handed to a run that no longer existed and held the port until the process exited; a run already over could also bind one. The bind now checks the run before and after, and closes a listener it won too late. Found by comparing with the dr-hoseyn/BackPack fork (Hoseyn).
+- **The built-in HTTP proxy keeps the bytes a client sends with its CONNECT.** A client that sends the first bytes of its stream (a TLS ClientHello) in the same write as the CONNECT, without waiting for the 200, had them dropped: the server had read them into its buffer and the hijacked connection no longer held them, so the handshake never started. They are now sent on first. Found by comparing with the dr-hoseyn/BackPack fork (Hoseyn).
+- **The server package's tests no longer pick ports by binding and closing.** `TestTheV2EngineStillCarriesATunnel/ws` failed on CI with connection refused after 40 seconds because the port it chose lay in the ephemeral range and was taken before the server bound it. The package's `freePort` now draws from the shared range below every platform's ephemeral ports, as the other suites already do.
+- **The decoy page answers POST, PUT and OPTIONS the way nginx does.** A non-GET/HEAD request to the index used to be served the welcome page; it now gets 405, and a POST to a missing file stays 404, as nginx's static handler answers them. Found by comparing with the dr-hoseyn/BackPack fork (Hoseyn).
+- **systemctl no longer inherits the monitor's notify socket, and unit files are written atomically.** A `systemctl` started by the monitor service inherited `NOTIFY_SOCKET` and could send notifications on the monitor's behalf; it is now removed from the child's environment. Tunnel, monitor and proxy unit files are written to a temporary file and renamed, so a failed write leaves the existing unit as it was. Found by comparing with the dr-hoseyn/BackPack fork (Hoseyn).
+- **A backend list with an empty first entry no longer reports port 0, and a list with no addresses is refused.** `|8444` used to report port 0 for metrics and logs, and `|` resolved to an empty address. Found by comparing with the dr-hoseyn/BackPack fork (Hoseyn).
+- **Two tests no longer pick their ports by binding and closing.**
+  `TestTcpMuxSessionsRetireWithoutCuttingStreams` and
+  `TestBothEndsOnTheV2EngineCarryATunnel` took a port from the kernel and
+  released it, so a second listener could land on it first and the run failed
+  with `connection refused`. They use `testport.Free` now.
+- **A flaky auth test no longer exits the whole test binary:** the plain-engine
+  auth tests took a port by listening on `:0` and closing, which could hand
+  two tests the same port; they claim it through `testport` now.
+- **`[kernel]` and `[awg]` tunnels are listed and checked.** The tunnel list,
+  Status and Delete see them (`kernel/<method>`, `awg`), and
+  `backpack check` reads such a file as one tunnel and runs the engine's own
+  checks on it instead of reporting "describes no tunnel".
+- **A strict `wss` tunnel finds out something ending its TLS.** The proof is
+  bound to the TLS session. Behind a CDN or a TLS-terminating proxy, set
+  `simple_auth = true` on both ends.
+- **`peer_auth = "required"` works on tcp, tcpmux, ws, wss, wsmux and
+  wssmux again.** A strict end no longer sends the token, the kharej dials only
+  destinations sealed by a server that proved it, and pooled connections are
+  tagged. Tunnels built from a Setup Link are strict on the kharej; others keep
+  the plain wire until it is set.
+- **The web panel hung phones with many tunnels** (#129). Every card was
+  rebuilt on nearly every poll; only what changed is written now.
+- **Stripe could redial in a tight loop** when the Iran server had just ended a
+  bundle: a joining socket was answered and closed at once.
+- **Built with Go 1.26.12.** It fixes five standard library vulnerabilities
+  `govulncheck` found reachable on 1.26.11. The installer's build-from-source
+  fallback pins the same version. `golang.org/x/net` moves to v0.64.0 for
+  one more (GO-2026-7051).
+- **AmneziaWG engine** (experimental): `backpack awg init|check|run` makes and
+  runs a point-to-point pair on AmneziaWG's own protocol, and an `[awg]` table
+  runs one as a service. It is not in the menus, setup links or panel yet. From
+  Hoseyn's fork ([dr-hoseyn/BackPack](https://github.com/dr-hoseyn/BackPack)).
+- **The panel's cards for HTTPS tunnels said TCP, showed no ping and the
+  wrong port.** They name the carrier (Native, XHTTP, Vision), and find,
+  ping and locate the far end on the helper's public address rather than
+  the loopback port behind it. On the kharej the ping is the RTT of the
+  helper's own connections to Iran, not a probe connection to its TLS port:
+  those showed up in Iran's log as failed handshakes, and when one was slow
+  the card showed a working tunnel as offline.
+- **The panel and setup links showed an inside address as the server's** (#130),
+  such as 11.76.0.1. Addresses on tunnel interfaces, and Defense Department
+  blocks used as private space, no longer count as public.
+- **A kharej could not get an HTTPS tunnel from the panel.** **Add a tunnel**
+  now takes a setup link, which builds this end of any tunnel, as
+  `backpack link apply` does. XHTTP made in the panel on an IP gets a TLS
+  name made up instead of an error.
+- **An Iran server that ran out of file descriptors** with an encryption on
+  closed its tunnel port until the tunnel was restarted. It now waits until
+  descriptors are free and goes on. The plain transports' accept loops also
+  back off instead of spinning a core while descriptors are short.
+- **The source builds on macOS again.** Stripe's round-trip sample used a
+  Linux-only socket option in a file every platform compiled.
+- **Every time the kharej reconnected, the Iran server kept a few sockets
+  open** on the plain transports (tcp most: four or more each time): pooled
+  tunnel connections the ended generation never used. Only the garbage
+  collector closed them. They are now closed when the generation ends.
+- **A `wss` or `wssmux` tunnel with no token of its own no longer starts.** It
+  ran on the built-in default, which is public, and only warned. Set the same
+  token on both ends before updating such a tunnel.
+- **v2.0.0 could not be installed by the updater**: its checksums were signed
+  for `main`, the branch its manual release run started on. The release tool
+  now signs for the tag the workflow resolved, refuses anything that is not a
+  release tag, and checks its signature against the key builds carry before
+  anything is published.
+- **On the plain transports, `max_connections`, `bandwidth_mbps`,
+  `fallback_addrs`, `load_balance`, `health_failover`, the outbound settings
+  (`proxy`, `local_addr`, `interface`, `so_mark`), backend lists (`a|b`) and
+  IPv6 targets (`[2001:db8::1]:443`)** were accepted and never applied, or
+  failed every connection. All of them work again.
+- **A tunnel behind an HTTP proxy was refused when the far end spoke first.**
+  Bytes arriving with the proxy's `CONNECT` answer are now kept for the
+  tunnel. Thanks to Hoseyn ([dr-hoseyn/BackPack](https://github.com/dr-hoseyn/BackPack)),
+  whose fork had this fixed first; the tests here are adapted from it.
+- **One busy forwarded port no longer takes the tunnel down.** The plain
+  engine ended the process on it; the port is now tried again every 5 s and
+  the others stay up.
+- **Two updates can no longer run at once.** The menu, the panel and the
+  Telegram bot share a lock for updating and rolling back.
+- **A `mux_version` that differs between the two ends is said in the log.**
+  The tunnel reported itself up and carried nothing.
+- **A tunnel whose path went dead without closing now reconnects** on tcp,
+  tcpmux, ws, wss, wsmux and wssmux: the kharej gives the control channel up
+  after three missed heartbeats, and at least a minute.
+- **The kharej keeps its Connection Test tunnels up for the longest the test
+  can take**, so the tunnels measured last are not stopped mid-measurement.
+- **Direct xDi measures its path MTU correctly.** The raw socket split every
+  packet too large for the path in two, so the MTU probe found every size
+  carried and full-size packets went out as fragments. They are now sent whole
+  or refused, and the probe settles on what fits. Over IPv6 on a 1400-byte
+  path with two CPUs: Direct xDi 157 → 265 Mbps, with FEC 120 → 210 Mbps and
+  no more stalls; over IPv4, with FEC 126 → 223 Mbps.
+- **Automatic address failover no longer moves a working KCP, QUIC, xDi or spoof
+  tunnel onto an address that only answers ping.** It is left out on those
+  (the log says so) and not offered for them; backup addresses are still tried
+  when a connection fails. From Hoseyn's fork
+  ([dr-hoseyn/BackPack](https://github.com/dr-hoseyn/BackPack)).
+- **A rollback no longer half-applies.** Restoring a snapshot (an update that
+  failed its health check, or **Restore**) stages the configuration first, puts
+  the old binary back if the configuration cannot be installed, and says when a
+  service could not be restarted instead of reporting success. Snapshots made
+  in the same second no longer share a folder. The idea is from Hoseyn's fork
+  ([dr-hoseyn/BackPack](https://github.com/dr-hoseyn/BackPack)); its lock
+  between edits and snapshots is not part of this.
+- **IP spoofing in ICMP reply mode never connected** (#112): the guard against
+  the kernel's replies dropped the tunnel's own. Thanks to
+  [ibahrami](https://github.com/ibahrami).
+- **A stopped kharej closes its idle pool connections at once** on the plain
+  transports, instead of leaving them on the Iran server until it dropped them.
+- **An encrypted connection lost its stream if a read timed out mid-record**
+  (Stealth and Stealth+). The part already read is now kept and the record is
+  finished on the next read. Thanks to Hoseyn
+  ([dr-hoseyn/BackPack](https://github.com/dr-hoseyn/BackPack)), whose fork had
+  the fix first.
+
 ## v2.0.0 — 2026-11-20
 
 v1.9.0 was tagged but never published (its release run failed), so this is

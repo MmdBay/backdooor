@@ -35,22 +35,25 @@ type L3Spec struct {
 	Addr      string
 	// GRELocal is this server's own address for a kernel GRE link. Empty, the
 	// usual case, lets the engine take the source of the route to Addr.
-	GRELocal       string
-	Token          string
-	Iface          string
-	LocalIP        string
-	PeerIP         string
-	MTU            int
-	AutoMTU        *bool
-	SockBuf        int
-	FECData        int
-	FECParity      int
-	MSSClamp       int
-	Preset         string
-	TxQueueLen     int
-	Qdisc          string
-	Ports          []string
-	AcceptUDP      bool
+	GRELocal   string
+	Token      string
+	Iface      string
+	LocalIP    string
+	PeerIP     string
+	MTU        int
+	AutoMTU    *bool
+	SockBuf    int
+	FECData    int
+	FECParity  int
+	FECAuth    bool
+	MSSClamp   int
+	Preset     string
+	TxQueueLen int
+	Qdisc      string
+	Ports      []string
+	AcceptUDP  bool
+	// UDPOnly forwards the ports over UDP alone; see PortProtocol.
+	UDPOnly        bool
 	MaxConnections int
 	BandwidthMbps  int
 
@@ -65,6 +68,9 @@ type L3Spec struct {
 	// preserved here without this file being touched.
 	Spoof config.SpoofConfig
 	Pck   config.PckConfig
+	// Masque is the MASQUE carrier's table: the certificate and key on the
+	// listening (Iran) end, the private target, the name to verify and the CA.
+	Masque config.MasqueConfig
 
 	// The pck_* tuning of the PCK engine. Zero is "from the preset", and that
 	// is how a new tunnel is written: only the keys somebody chose appear in
@@ -111,6 +117,11 @@ func (s L3Spec) Render() string {
 	mode := "dial"
 	if s.Side == SideKharej {
 		mode = "listen"
+	}
+	// MASQUE's listening end holds the certificate, and that is Iran: see
+	// config.L3Config.OnIran.
+	if s.Carrier == l3.CarrierMasque {
+		mode = map[bool]string{true: "listen", false: "dial"}[s.Side != SideKharej]
 	}
 	writeKV(&b, "mode", quote(mode))
 	writeKV(&b, "addr", quote(s.Addr))
@@ -173,6 +184,9 @@ func (s L3Spec) Render() string {
 	if s.FECData > 0 && s.FECParity > 0 {
 		writeKV(&b, "fec_data", fmt.Sprint(s.FECData))
 		writeKV(&b, "fec_parity", fmt.Sprint(s.FECParity))
+		if s.FECAuth {
+			writeKV(&b, "fec_auth", "true")
+		}
 	}
 	// Only when it is not the automatic default, so an ordinary file stays
 	// short and the key appears exactly when somebody chose it.
@@ -184,12 +198,14 @@ func (s L3Spec) Render() string {
 
 	writeSpoofKeys(&b, s.Spoof)
 	writePckKeys(&b, s.Pck)
+	writeMasqueKeys(&b, s)
 
 	if len(s.Ports) > 0 {
 		b.WriteString("\n# Ports forwarded over the tunnel. Optional: without them the tunnel\n")
 		b.WriteString("# simply carries whatever is routed into the interface.\n")
 		writeKV(&b, "ports", tomlList(s.Ports))
 		writeKV(&b, "accept_udp", fmt.Sprint(s.AcceptUDP))
+		writeKV(&b, "port_protocol", quote(s.PortProtocol()))
 		if s.MaxConnections > 0 || s.BandwidthMbps > 0 {
 			b.WriteString("\n# Caps on the forwarded ports only. Zero means unlimited.\n")
 			writeKV(&b, "max_connections", fmt.Sprint(s.MaxConnections))
@@ -287,6 +303,7 @@ func (s L3Spec) renderPck() string {
 		b.WriteString("# names the target it wants.\n")
 		writeKV(&b, "ports", tomlList(s.Ports))
 		writeKV(&b, "accept_udp", fmt.Sprint(s.AcceptUDP))
+		writeKV(&b, "port_protocol", quote(s.PortProtocol()))
 		if s.MaxConnections > 0 || s.BandwidthMbps > 0 {
 			b.WriteString("\n# Caps on the forwarded ports only. Zero means unlimited.\n")
 			writeKV(&b, "max_connections", fmt.Sprint(s.MaxConnections))
@@ -371,6 +388,7 @@ func (s L3Spec) renderGRE() string {
 		b.WriteString("# simply carries whatever is routed into the interface.\n")
 		writeKV(&b, "ports", tomlList(s.Ports))
 		writeKV(&b, "accept_udp", fmt.Sprint(s.AcceptUDP))
+		writeKV(&b, "port_protocol", quote(s.PortProtocol()))
 		if s.MaxConnections > 0 || s.BandwidthMbps > 0 {
 			b.WriteString("\n# Caps on the forwarded ports only. Zero means unlimited.\n")
 			writeKV(&b, "max_connections", fmt.Sprint(s.MaxConnections))
@@ -511,6 +529,20 @@ func TunnelDirection(t Tunnel) string {
 // taken off: "pck" rather than "l3/pck", "wss" rather than "direct/wss". A
 // reverse transport has no prefix and is returned unchanged.
 func TunnelCarrier(t Tunnel) string {
+	if t.Helper != "" {
+		return t.Helper // a managed HTTPS carrier, over its loopback tcp
+	}
+	switch {
+	case t.Transport != "tcpmux":
+	case t.Encryption == config.EncSudoku:
+		return "sudoku" // the Experimental transports, over tcpmux
+	case t.Encryption == config.EncLedger:
+		return "ledger"
+	case t.Encryption == config.EncTide:
+		return "tide"
+	case t.Encryption == config.EncChameleon:
+		return "chameleon"
+	}
 	if _, rest, found := strings.Cut(t.Transport, "/"); found {
 		return rest
 	}
@@ -588,4 +620,49 @@ func (s DirectSide) String() string {
 		return "iran"
 	}
 	return "kharej"
+}
+
+// PortProtocol is what the mapped ports carry: "tcp", "udp" or "both".
+func (s L3Spec) PortProtocol() string {
+	switch {
+	case !s.AcceptUDP:
+		return config.PortsTCP
+	case s.UDPOnly:
+		return config.PortsUDP
+	}
+	return config.PortsBoth
+}
+
+// SetPortProtocol sets what the mapped ports carry; anything but "udp" or
+// "both" is TCP.
+func (s *L3Spec) SetPortProtocol(v string) {
+	s.AcceptUDP = v == config.PortsUDP || v == config.PortsBoth
+	s.UDPOnly = v == config.PortsUDP
+}
+
+// writeMasqueKeys emits the MASQUE carrier's settings, only for that carrier: a
+// certificate path in any other tunnel's file is a key nothing reads. The
+// private target is written whatever it is, because both ends must agree on it
+// and a default that is only implied cannot be checked against the other file.
+func writeMasqueKeys(b *strings.Builder, s L3Spec) {
+	if s.Carrier != l3.CarrierMasque {
+		return
+	}
+	m := s.Masque
+	b.WriteString("\n# MASQUE: packets travel inside an HTTP/3 CONNECT-UDP request. The Iran end\n")
+	b.WriteString("# listens and needs a certificate and key for a name the kharej can verify;\n")
+	b.WriteString("# the kharej always verifies it. masque_target is private and must match.\n")
+	writeKV(b, "masque_target", quote(m.TargetAddr()))
+	if m.CertFile != "" {
+		writeKV(b, "masque_cert", quote(m.CertFile))
+	}
+	if m.KeyFile != "" {
+		writeKV(b, "masque_key", quote(m.KeyFile))
+	}
+	if m.ServerName != "" {
+		writeKV(b, "masque_server_name", quote(m.ServerName))
+	}
+	if m.CAFile != "" {
+		writeKV(b, "masque_ca", quote(m.CAFile))
+	}
 }

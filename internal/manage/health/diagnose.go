@@ -158,7 +158,10 @@ func systemChecks() []Check {
 	// server set up before the fix still carries the wide range and has no way
 	// to know. This is what tells it.
 	if v := SysctlValue("net.ipv4.ip_local_port_range"); v != "" {
-		if lo, hi, wide := host.EphemeralRangeIsWide(v); wide {
+		if optimize.HighConcurrencyEnabled() && strings.Join(strings.Fields(v), " ") == optimize.HighConcurrencyRange {
+			out = append(out, Check{Group: g, Name: "Ephemeral port range", Level: CheckOK,
+				Detail: v + " — high-concurrency profile; service ports reserved"})
+		} else if lo, hi, wide := host.EphemeralRangeIsWide(v); wide {
 			out = append(out, Check{Group: g, Name: "Ephemeral port range", Level: CheckWarn,
 				Detail: fmt.Sprintf("%d-%d — services on ports in this range can lose them "+
 					"to an outgoing connection", lo, hi),
@@ -444,7 +447,7 @@ func tunnelChecksFor(t core.Tunnel, pairs [][2]string) []Check {
 			out = append(out, naiveReachability(g, spec.NaiveClient.Server))
 		case spec.XrayClient.Enabled():
 			out = append(out, Check{Group: g, Name: "Reachability", Level: CheckInfo,
-				Detail: "managed Xray " + spec.XrayClient.Mode + " via " + spec.XrayClient.Server + "; remote_addr is the loopback target on Iran",
+				Detail: "managed Xray " + config.XrayMode(spec.XrayClient.Mode) + " via " + spec.XrayClient.Server + "; remote_addr is the loopback target on Iran",
 				Fix:    "use the live engine state and verified traffic through the forwarded entry port"})
 		case isDatagram(spec.Transport):
 			// There is no connect step to test on UDP: a silent port and a
@@ -503,7 +506,7 @@ func tunnelChecksFor(t core.Tunnel, pairs [][2]string) []Check {
 
 func naiveReachability(group, server string) Check {
 	return Check{Group: group, Name: "Reachability", Level: CheckInfo,
-		Detail: "managed Naive HTTP/2 via " + server + "; remote_addr is the loopback target on Iran",
+		Detail: "managed Native via " + server + "; remote_addr is the loopback target on Iran",
 		Fix:    "use the live engine state and verified traffic through the forwarded entry port; a direct local TCP check cannot prove this path"}
 }
 

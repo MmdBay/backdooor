@@ -80,11 +80,11 @@ func Validate(c *config.Config) error {
 		return nil
 	}
 	if c.Direct.Present() || c.L3.Enabled() {
-		return errors.New("Naive is a TCP Reverse wrapper, not a Direct or L3 carrier")
+		return errors.New("Native is a TCP Reverse wrapper, not a Direct or L3 carrier")
 	}
 	server, client := c.Server.BindAddr != "", c.Client.RemoteAddr != ""
 	if server == client || c.Server.Naive.Enabled() != server || c.Client.Naive.Enabled() != client {
-		return errors.New("Naive requires exactly one reverse role and helper settings for that same role")
+		return errors.New("Native requires exactly one reverse role and helper settings for that same role")
 	}
 	if server {
 		return ValidateServer(&c.Server)
@@ -98,10 +98,10 @@ func ValidateClient(c *config.ClientConfig) error {
 		return nil
 	}
 	if c.Transport != config.TCP || len(c.FallbackTransports) != 0 {
-		return errors.New("Naive currently supports only transport = tcp without transport fallbacks")
+		return errors.New("Native currently supports only transport = tcp without transport fallbacks")
 	}
 	if c.Proxy != "" || c.LocalAddr != "" || c.Interface != "" || c.SOMark != 0 || len(c.FallbackAddrs) != 0 || c.HealthFailover || c.LoadBalance {
-		return errors.New("Naive cannot be combined with proxy, routing bindings or endpoint failover/balancing")
+		return errors.New("Native cannot be combined with proxy, routing bindings or endpoint failover/balancing")
 	}
 	if _, _, err := hostPort(c.RemoteAddr, true); err != nil {
 		return fmt.Errorf("client.remote_addr: %w", err)
@@ -140,10 +140,10 @@ func ValidateServer(c *config.ServerConfig) error {
 		return nil
 	}
 	if c.ForwardsUDP() {
-		return errors.New("the initial Naive integration forwards TCP only")
+		return errors.New("the initial Native integration forwards TCP only")
 	}
 	if c.Transport != config.TCP || len(c.FallbackTransports) != 0 {
-		return errors.New("Naive currently supports only transport = tcp without transport fallbacks")
+		return errors.New("Native currently supports only transport = tcp without transport fallbacks")
 	}
 	_, targetPort, err := hostPort(c.BindAddr, true)
 	if err != nil {
@@ -154,7 +154,7 @@ func ValidateServer(c *config.ServerConfig) error {
 		return fmt.Errorf("server.naive.listen: %w", err)
 	}
 	if listenPort == targetPort {
-		return errors.New("the public Naive port must differ from the loopback reverse port")
+		return errors.New("the public Native port must differ from the loopback reverse port")
 	}
 	if err := credentials(n.Binary, n.Username, n.Password); err != nil {
 		return err
@@ -166,15 +166,15 @@ func ValidateServer(c *config.ServerConfig) error {
 	}
 	pair, err := tls.LoadX509KeyPair(n.Certificate, n.Key)
 	if err != nil {
-		return fmt.Errorf("Naive TLS certificate/key: %w", err)
+		return fmt.Errorf("Native TLS certificate/key: %w", err)
 	}
 	leaf, err := x509.ParseCertificate(pair.Certificate[0])
 	if err != nil {
-		return fmt.Errorf("Naive TLS certificate: %w", err)
+		return fmt.Errorf("Native TLS certificate: %w", err)
 	}
 	now := time.Now()
 	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
-		return errors.New("Naive TLS certificate is expired or not yet valid")
+		return errors.New("Native TLS certificate is expired or not yet valid")
 	}
 	return nil
 }
@@ -195,7 +195,7 @@ func serverJSON(c *config.ServerConfig) ([]byte, error) {
 	// sing-box watches certificate/key paths itself and accepts matched but
 	// expired replacements. Freeze the validated material for this generation
 	// so only BackPack's certificate watcher can replace it.
-	certificate, key, err := validatedTLSMaterial(n.Certificate, n.Key, "", "Naive")
+	certificate, key, err := validatedTLSMaterial(n.Certificate, n.Key, "", "Native")
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +260,7 @@ func ValidateXray(c *config.Config) error {
 		return nil
 	}
 	if c.Server.Naive.Enabled() || c.Client.Naive.Enabled() {
-		return errors.New("Xray cannot be combined with Naive")
+		return errors.New("Xray cannot be combined with Native")
 	}
 	if c.Direct.Present() || c.L3.Enabled() {
 		return errors.New("Xray supports only the TCP reverse engine")
@@ -308,8 +308,8 @@ func xrayIdentity(binary, mode, id, serverName string) error {
 	if err := readableFile(binary); err != nil {
 		return fmt.Errorf("Xray helper binary: %w", err)
 	}
-	if mode != "xhttp" && mode != "reality" {
-		return errors.New("Xray mode must be xhttp or reality")
+	if mode = config.XrayMode(mode); mode != config.XrayModeXHTTP && mode != config.XrayModeVision {
+		return errors.New("Xray mode must be xhttp or vision")
 	}
 	if len(id) != 36 || id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-' {
 		return errors.New("Xray uuid must be a canonical 36-character UUID")
@@ -343,16 +343,16 @@ func xrayHTTP(path, host string) error {
 	return nil
 }
 
-func xrayReality(key, shortID string) error {
+func xrayVision(key, shortID string) error {
 	decoded, err := base64.RawURLEncoding.DecodeString(key)
 	if err != nil || len(decoded) != 32 || base64.RawURLEncoding.EncodeToString(decoded) != key {
-		return errors.New("REALITY key must encode exactly 32 bytes using unpadded base64url")
+		return errors.New("Vision key must encode exactly 32 bytes using unpadded base64url")
 	}
 	if len(shortID) != 16 {
-		return errors.New("REALITY short_id must contain exactly 16 hexadecimal characters")
+		return errors.New("Vision short_id must contain exactly 16 hexadecimal characters")
 	}
 	if _, err := hex.DecodeString(shortID); err != nil {
-		return errors.New("REALITY short_id must contain exactly 16 hexadecimal characters")
+		return errors.New("Vision short_id must contain exactly 16 hexadecimal characters")
 	}
 	return nil
 }
@@ -363,7 +363,7 @@ func ValidateXrayClient(c *config.ClientConfig) error {
 		return nil
 	}
 	if c.Naive.Enabled() {
-		return errors.New("Xray cannot be combined with Naive")
+		return errors.New("Xray cannot be combined with Native")
 	}
 	if c.Transport != config.TCP || len(c.FallbackTransports) != 0 {
 		return errors.New("Xray supports only transport = tcp without transport fallbacks")
@@ -380,14 +380,14 @@ func ValidateXrayClient(c *config.ClientConfig) error {
 	if err := xrayIdentity(x.Binary, x.Mode, x.UUID, x.ServerName); err != nil {
 		return err
 	}
-	if x.Mode == "reality" {
+	if x.Vision() {
 		if x.Path != "" || x.Host != "" || x.CAFile != "" {
-			return errors.New("REALITY does not accept XHTTP path, host or TLS ca_file")
+			return errors.New("Vision does not accept XHTTP path, host or TLS ca_file")
 		}
-		return xrayReality(x.PublicKey, x.ShortID)
+		return xrayVision(x.PublicKey, x.ShortID)
 	}
 	if x.PublicKey != "" || x.ShortID != "" {
-		return errors.New("XHTTP does not accept REALITY public_key or short_id")
+		return errors.New("XHTTP does not accept Vision public_key or short_id")
 	}
 	if err := xrayHTTP(x.Path, x.Host); err != nil {
 		return err
@@ -413,7 +413,7 @@ func ValidateXrayServer(c *config.ServerConfig) error {
 		return nil
 	}
 	if c.Naive.Enabled() {
-		return errors.New("Xray cannot be combined with Naive")
+		return errors.New("Xray cannot be combined with Native")
 	}
 	if c.Transport != config.TCP || len(c.FallbackTransports) != 0 || c.ForwardsUDP() {
 		return errors.New("Xray supports only reverse TCP forwarding without transport fallbacks")
@@ -432,27 +432,27 @@ func ValidateXrayServer(c *config.ServerConfig) error {
 	if err := xrayIdentity(x.Binary, x.Mode, x.UUID, x.ServerName); err != nil {
 		return err
 	}
-	if x.Mode == "reality" {
+	if x.Vision() {
 		if x.Path != "" || x.Host != "" || x.Certificate != "" || x.Key != "" {
-			return errors.New("REALITY does not accept XHTTP path, host or TLS certificate/key")
+			return errors.New("Vision does not accept XHTTP path, host or TLS certificate/key")
 		}
-		realityHost, realityPort, err := xrayEndpoint(x.Target)
+		coverHost, coverPort, err := xrayEndpoint(x.Target)
 		if err != nil {
 			return fmt.Errorf("server.xray.target: %w", err)
 		}
-		realityIP, listenIP := net.ParseIP(realityHost), net.ParseIP(listenHost)
-		localTarget := realityIP != nil && realityIP.IsLoopback() || strings.EqualFold(strings.TrimSuffix(realityHost, "."), "localhost")
-		sameListener := strings.EqualFold(realityHost, listenHost) || realityIP != nil && listenIP != nil && realityIP.Equal(listenIP)
+		coverIP, listenIP := net.ParseIP(coverHost), net.ParseIP(listenHost)
+		localTarget := coverIP != nil && coverIP.IsLoopback() || strings.EqualFold(strings.TrimSuffix(coverHost, "."), "localhost")
+		sameListener := strings.EqualFold(coverHost, listenHost) || coverIP != nil && listenIP != nil && coverIP.Equal(listenIP)
 		if listenIP != nil && (listenIP.IsUnspecified() || listenIP.IsLoopback()) && localTarget {
 			sameListener = true
 		}
-		if realityPort == listenPort && sameListener || realityPort == targetPort && localTarget {
-			return errors.New("REALITY target must differ from the helper and reverse listeners")
+		if coverPort == listenPort && sameListener || coverPort == targetPort && localTarget {
+			return errors.New("Vision target must differ from the helper and reverse listeners")
 		}
-		return xrayReality(x.PrivateKey, x.ShortID)
+		return xrayVision(x.PrivateKey, x.ShortID)
 	}
 	if x.PrivateKey != "" || x.Target != "" || x.ShortID != "" {
-		return errors.New("XHTTP does not accept REALITY private_key, target or short_id")
+		return errors.New("XHTTP does not accept Vision private_key, target or short_id")
 	}
 	if err := xrayHTTP(x.Path, x.Host); err != nil {
 		return err
@@ -513,7 +513,7 @@ func XrayClientJSON(c *config.ClientConfig, socksAddr string) ([]byte, error) {
 	}
 	user := map[string]any{"id": x.UUID, "encryption": "none"}
 	var stream map[string]any
-	if x.Mode == "reality" {
+	if x.Vision() {
 		user["flow"] = "xtls-rprx-vision"
 		stream = map[string]any{"network": "raw", "security": "reality", "realitySettings": map[string]any{
 			"serverName": x.ServerName, "fingerprint": "chrome", "password": x.PublicKey, "shortId": x.ShortID,
@@ -575,7 +575,7 @@ func XrayServerJSON(c *config.ServerConfig) ([]byte, error) {
 	}
 	user := map[string]any{"id": x.UUID}
 	var stream map[string]any
-	if x.Mode == "reality" {
+	if x.Vision() {
 		user["flow"] = "xtls-rprx-vision"
 		stream = map[string]any{"network": "raw", "security": "reality", "realitySettings": map[string]any{
 			"show": false, "target": x.Target, "xver": 0, "serverNames": []string{x.ServerName},

@@ -144,6 +144,7 @@ export const tunnelSuggest = () => get('/api/tunnel/suggest?what=port');
 
 /* ---- CLI: 1 Setup Iran / 2 Setup Kharej ---------------------------------- */
 export const tunnelCreate = payload => post('/api/tunnel/create', payload);
+export const linkApply = (link, name = '') => post('/api/tunnel/link/apply', { link, name });
 export const directOptions  = () => get('/api/direct/options');
 /* What a direct tunnel on this side should start out as: a subnet nothing here
    is using, an interface name that is free, and a preset. The endpoint and its
@@ -154,6 +155,8 @@ export const directOptions  = () => get('/api/direct/options');
 export const directDefaults = side =>
   get('/api/direct/defaults?side=' + encodeURIComponent(side || ''));
 export const directCreate   = payload => post('/api/direct/create', payload);
+export const nativeOptions  = kind => get('/api/native/options' + (kind ? '?kind=' + encodeURIComponent(kind) : ''));
+export const nativeCreate   = payload => post('/api/native/create', payload);
 
 /* ---- CLI: Manage → Health Check / Link Test -------------------------------- */
 export const health = () => get('/api/health');
@@ -273,14 +276,19 @@ export const setChannel   = beta =>
 /* The Iran side of a test: start it, read how it is going, stop it. The kharej
    side is the one line the state carries in `command`. */
 export const connTest = () => get('/api/conntest');
-export const connTestStart = ({ host = '', preset = '', path = 'manual', ipv4 = '', ipv6 = '' } = {}) =>
-  post('/api/conntest', new URLSearchParams({ action: 'start', host, preset, path, ipv4, ipv6 }));
+export const pingAll = () => get('/api/pingall');
+export const pingAllStart = () => post('/api/pingall', new URLSearchParams({ action: 'start' }));
+export const connTestHistory = () => get('/api/conntest/history');
+export const connTestStart = ({ host = '', preset = '', path = 'manual', ipv4 = '', ipv6 = '', only = [], mode = 'full' } = {}) =>
+  post('/api/conntest', new URLSearchParams({ action: 'start', host, preset, path, ipv4, ipv6, only: only.join(','), mode }));
 export const connTestStop = () => post('/api/conntest', new URLSearchParams({ action: 'stop' }));
 
 /* ---- CLI: 3 Manage → Auto Refresh, Proxy, File Locations ------- */
 export const manageState = () => get('/api/manage');
 export const setAutoRefresh = hours =>
   post('/api/manage/refresh', new URLSearchParams({ hours: String(hours) }));
+export const tuneHost = action =>
+  post('/api/manage/tune', new URLSearchParams({ action }));
 export const proxyEnable = ({ type, port, username = '', password = '' }) =>
   post('/api/manage/proxy', new URLSearchParams({ action: 'enable', type, port: String(port), username, password }));
 export const proxyDisable = () => post('/api/manage/proxy', new URLSearchParams({ action: 'disable' }));
@@ -335,6 +343,22 @@ export const terminalURL = (cols, rows) =>
 
 /* ---- alerts -------------------------------------------------------------- */
 export const alerts = () => get('/api/alerts');
+
+/* A report to copy or save for whoever looks after the other end: see
+   internal/webui/report.go. Addresses and names are hidden unless asked. */
+export const report = (mask = true) => get('/api/report?mask=' + (mask ? '1' : '0'));
+
+/* What an AI assistant can be given through `backpack --mcp`. */
+export const assistant = () => get('/api/assistant');
+
+/* The path analysis: measurements of the route to one far end. See
+   internal/pathdiag. */
+export const pathdiag = () => get('/api/pathdiag');
+export const pathdiagStart = (host, port) => post('/api/pathdiag/start', { host, port });
+
+/* What went wrong on this server, when, and why: see internal/diag. */
+export const diagnosis = (limit = 100) => get('/api/diagnosis?limit=' + encodeURIComponent(limit));
+export const diagnosisClear = () => post('/api/diagnosis/clear');
 
 /* The panel's own base, for the few places that build an address outside the
    fetch helpers above — a link, a form action. */

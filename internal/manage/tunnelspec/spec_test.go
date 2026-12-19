@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"time"
 
 	"fmt"
@@ -165,10 +166,10 @@ func TestNaiveIncompatibleEditPreservesExistingConfig(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Save(); err == nil || !strings.Contains(err.Error(), "Naive configuration") {
+			if _, err := s.Save(); err == nil || !strings.Contains(err.Error(), "Native configuration") {
 				t.Fatalf("incompatible edit reached config/service mutation: %v", err)
 			}
-			if err := Apply(s); err == nil || !strings.Contains(err.Error(), "Naive configuration") {
+			if err := Apply(s); err == nil || !strings.Contains(err.Error(), "Native configuration") {
 				t.Fatalf("incompatible apply reached config/service mutation: %v", err)
 			}
 			after, err := os.Stat(path)
@@ -195,7 +196,7 @@ func TestXrayLoadEditPreservesSettingsAndRejectsBypass(t *testing.T) {
 	if err := os.MkdirAll(app.ConfigDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"xhttp", "reality"} {
+	for _, mode := range []string{"xhttp", "vision"} {
 		for _, role := range []string{"server", "client"} {
 			t.Run(mode+"/"+role, func(t *testing.T) {
 				s := Spec{Role: role, Transport: "tcp", BindAddr: "127.0.0.1:62001", RemoteAddr: "127.0.0.1:62001", Token: "reverse-token", Ports: []string{"62003=127.0.0.1:62004"}, KeepAlive: 15}
@@ -420,4 +421,31 @@ func naiveSpecFiles(t *testing.T) (binary, certificate, key string) {
 		t.Fatal(err)
 	}
 	return binary, certificate, key
+}
+
+// Vision, under either name, carries stealth and stealth+ inside its helper;
+// Naive and XHTTP carry none, and a mode Vision does not carry falls to none.
+func TestEachHTTPSHelperOffersTheEncryptionItCarries(t *testing.T) {
+	specs := map[string]Spec{}
+	for _, mode := range []string{"vision", "reality", "xhttp"} {
+		s := Spec{Role: "server", Transport: "tcp"}
+		s.XrayServer.Mode, s.XrayServer.Listen = mode, "0.0.0.0:443"
+		specs[mode] = s
+	}
+	naive := Spec{Role: "client", Transport: "tcp"}
+	naive.NaiveClient.Server = "203.0.113.7:443"
+	specs["naive"] = naive
+	for name, s := range specs {
+		if got := s.EncryptionModes(); !slices.Equal(got, config.ManagedEncryptionModes) {
+			t.Errorf("%s offers %v", name, got)
+		}
+		s.SetEncryption(config.EncScrap)
+		if s.Encryption.EncryptionMode() != config.EncNone {
+			t.Errorf("%s kept scrap", name)
+		}
+		s.SetEncryption(config.EncStealthPlus)
+		if s.Encryption.EncryptionMode() != config.EncStealthPlus {
+			t.Errorf("%s dropped stealth+", name)
+		}
+	}
 }

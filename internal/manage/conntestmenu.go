@@ -22,6 +22,7 @@ func ConnectionTest() {
 	switch tui.ChooseOpt("This Server Is", []tui.Option{
 		{Title: "Iran", Desc: "start here, get the link"},
 		{Title: "Kharej", Desc: "paste the Iran server's link"},
+		{Title: "History", Desc: "saved tests, compared"},
 	}) {
 	case 0:
 		connTestIranMenu()
@@ -32,6 +33,8 @@ func ConnectionTest() {
 		}
 		RunConnTestKharejTUI(raw)
 		tui.PressEnter()
+	case 2:
+		connTestHistoryMenu()
 	}
 }
 
@@ -67,10 +70,26 @@ func connTestIranMenu() {
 		tui.Warn("Not Root — Direct, PCK And IP Spoofing Are Left Out.")
 	}
 
+	gaming := false
+	switch tui.ChooseOpt("Measure", []tui.Option{
+		{Title: "Full Test", Desc: "speed and stability — the default"},
+		{Title: "Gaming", Desc: "latency, jitter and loss — about two minutes, no speed test"},
+	}) {
+	case 0:
+	case 1:
+		gaming = true
+	default:
+		return
+	}
+	only, ok := ctChooseTransports(direct)
+	if !ok {
+		return
+	}
+
 	ctx, stop := connTestContext()
 	defer stop()
-	ctMenuStage(os.Stdout, "1", "Preparing test tunnels", "Checking listeners, helpers and REALITY cover compatibility.")
-	suite, link, err := StartConnTestSuite(ConnTestOptions{Context: ctx, Direct: direct, Preset: preset, SpoofSrc: spoof}, hosts)
+	ctMenuStage(os.Stdout, "1", "Preparing test tunnels", "Checking listeners, helpers and Vision cover compatibility.")
+	suite, link, err := StartConnTestSuite(ConnTestOptions{Context: ctx, Direct: direct, Preset: preset, SpoofSrc: spoof, Only: only, Gaming: gaming}, hosts)
 	if err != nil {
 		tui.Error(err.Error())
 		tui.PressEnter()
@@ -94,6 +113,7 @@ func connTestIranMenu() {
 	})
 	board.abandon()
 	ctSuiteSummary(os.Stdout, paths)
+	ctSaveHistory("iran", preset, paths, ctx.Err() == nil)
 	if ctx.Err() != nil {
 		tui.Warn("Stopped.")
 	}
@@ -102,15 +122,61 @@ func connTestIranMenu() {
 
 }
 
+// ctChooseTransports asks whether to test every transport or only some, and
+// which. It returns the names for ConnTestOptions.Only (none: all of them), and
+// false when the operator backed out.
+//
+// Limiting a test shortens it from the better part of an hour to minutes, and
+// lets someone who only runs a UDP game tunnel, say, skip the rest.
+func ctChooseTransports(direct bool) ([]string, bool) {
+	switch tui.ChooseOpt("Transports", []tui.Option{
+		{Title: "All", Desc: "every transport — the full test"},
+		{Title: "Only Some", Desc: "type the ones to test"},
+	}) {
+	case 0:
+		return nil, true
+	case 1:
+	default:
+		return nil, false
+	}
+	choices := ConnTestTransports(direct)
+	fmt.Println()
+	for _, c := range choices {
+		fmt.Printf("  %s%-24s%s %s\n", tui.Bold, c.ID, tui.Reset, c.Name)
+	}
+	fmt.Println()
+	tui.Info("Separate with commas. A name two kinds share (pck, xdi) means both; direct/pck means one.")
+	for {
+		raw := strings.TrimSpace(tui.Prompt("Transports: "))
+		if raw == "" {
+			return nil, false
+		}
+		names := strings.Split(raw, ",")
+		if _, err := ctOnlySet(names, direct); err != nil {
+			tui.Error(err.Error())
+			continue
+		}
+		return names, true
+	}
+}
+
 // RunConnTestKharejTUI runs the kharej side and prints the verdict.
 func RunConnTestKharejTUI(raw string) bool {
+	// Asked only where there is a choice, and only at a terminal.
+	src, err := chooseTestSource(ctIsTerminal(os.Stdout) && ctIsTerminal(os.Stdin))
+	if err != nil {
+		tui.Error(err.Error())
+		return false
+	}
 	if a, err := parseConnTestLink(raw); err == nil && len(a.Routes) > 0 {
 		ctx, stop := connTestContext()
+		ctx = WithConnTestSource(ctx, src)
 		defer stop()
 		board := &ctPathBoard{}
 		paths, err := runConnTestSuiteKharej(ctx, a.Routes, os.Stdout, board.update)
 		board.abandon()
 		ctSuiteSummary(os.Stdout, paths)
+		ctSaveHistory("kharej", ctHistoryPreset(paths), paths, err == nil && ctx.Err() == nil)
 		if err != nil {
 			tui.Error(err.Error())
 			return false
@@ -119,6 +185,7 @@ func RunConnTestKharejTUI(raw string) bool {
 	}
 
 	ctx, stop := connTestContext()
+	ctx = WithConnTestSource(ctx, src)
 	defer stop()
 	fmt.Println()
 	title := ""
@@ -145,5 +212,12 @@ func RunConnTestKharejTUI(raw string) bool {
 		board = newCTBoard(os.Stdout, title)
 	}
 	board.finish(results, best)
+	if a, err := parseConnTestLink(raw); err == nil {
+		family := "IPv4"
+		if strings.Contains(a.Host, ":") {
+			family = "IPv6"
+		}
+		ctSaveHistory("kharej", best.Preset, []ConnTestPath{{Host: a.Host, Family: family, State: "done", Rows: results}}, ctx.Err() == nil)
+	}
 	return true
 }

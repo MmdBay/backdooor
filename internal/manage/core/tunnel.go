@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -23,6 +24,18 @@ type Tunnel struct {
 	Addr      string   // bind_addr (server) or remote_addr (client)
 	Ports     []string // server only
 	Service   string
+
+	// Helper is the managed HTTPS carrier ("naive", "xhttp" or "vision")
+	// whose helper the tunnel runs over its loopback tcp transport, and
+	// Public the address that helper listens on (server) or dials (client):
+	// where the far end really is, which Addr, the loopback target, is not.
+	Helper string
+	Public string
+	// Encryption is the stream encryption: the Experimental Sudoku transport
+	// is tcpmux with encryption = "sudoku", and is listed as Sudoku.
+	Encryption string
+	// Striped reports speed = "stripe" (config.SpeedConfig).
+	Striped bool
 
 	// Unrunnable says why this tunnel's config can no longer start, in the
 	// engine's own words; empty when it can. Set for the two kinds v2.0.0
@@ -64,18 +77,52 @@ func tunnelOf(name string, cfg config.Config) (Tunnel, bool) {
 		t.Transport = string(cfg.Server.Transport)
 		t.Addr = cfg.Server.BindAddr
 		t.Ports = cfg.Server.Ports
+		t.Encryption = cfg.Server.EncryptionMode()
+		t.Striped = cfg.Server.Stripes() > 0
+		switch {
+		case cfg.Server.Naive.Enabled():
+			t.Helper, t.Public = "naive", cfg.Server.Naive.Listen
+		case cfg.Server.Xray.Enabled():
+			t.Helper, t.Public = config.XrayMode(cfg.Server.Xray.Mode), cfg.Server.Xray.Listen
+		}
 	case cfg.Client.RemoteAddr != "":
 		t.Role = "client"
 		t.Transport = string(cfg.Client.Transport)
 		t.Addr = cfg.Client.RemoteAddr
+		t.Encryption = cfg.Client.EncryptionMode()
+		t.Striped = cfg.Client.Stripes() > 0
+		switch {
+		case cfg.Client.Naive.Enabled():
+			t.Helper, t.Public = "naive", cfg.Client.Naive.Server
+		case cfg.Client.Xray.Enabled():
+			t.Helper, t.Public = config.XrayMode(cfg.Client.Xray.Mode), cfg.Client.Xray.Server
+		}
 	// A direct tunnel is listed on the same terms as a reverse tunnel, so it
 	// can be started, stopped, watched and deleted from the same menu.
 	// Without this it would run perfectly well and be invisible to every
 	// management screen, which is worse than not working: nothing would say
 	// why. The same holds for the two kinds that can no longer run — they
 	// are listed with the reason, so they can still be fixed or deleted.
+	// The two Linux-network engines. They are exclusive with everything else
+	// (the engine refuses a file that mixes them), and listed so that a tunnel
+	// that runs is never one no management screen shows.
+	case cfg.Kernel.Enabled():
+		t.Role = strings.ToLower(strings.TrimSpace(cfg.Kernel.Role))
+		t.Transport = "kernel/" + strings.ToLower(strings.TrimSpace(cfg.Kernel.Method))
+		t.Addr = cfg.Kernel.RemoteAddr
+		t.Ports = cfg.Kernel.Ports
+	case cfg.AWG.Enabled():
+		t.Role, t.Transport = "server", "awg"
+		t.Addr = ":" + strconv.Itoa(cfg.AWG.ListenPort)
+		if cfg.AWG.Endpoint != "" {
+			t.Role, t.Addr = "client", cfg.AWG.Endpoint
+		}
+		t.Ports = cfg.AWG.Ports
 	case cfg.L3.Enabled():
-		t.Role = L3Role(cfg.L3.Mode)
+		t.Role = "kharej"
+		if cfg.L3.OnIran() {
+			t.Role = "iran"
+		}
 		t.Transport = "l3/" + OrDefault(cfg.L3.Carrier, "udp")
 		t.Addr = cfg.L3.Addr
 		t.Ports = cfg.L3.Ports

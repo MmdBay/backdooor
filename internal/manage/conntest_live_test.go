@@ -41,7 +41,9 @@ func TestTheConnectionTestAcrossARealPath(t *testing.T) {
 	}{{"clean path", ""}, {"a path that cuts every flow after 12 packets", "12"}} {
 		t.Run(path.name, func(t *testing.T) {
 			w := t.TempDir()
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+			// Every tunnel's speed test, climbing to sixty-four connections,
+			// takes longer than twenty minutes on its own.
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "unshare", "--map-auto", "--map-root-user", "--net", "--mount", "--fork", "--", script)
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -66,8 +68,8 @@ func TestTheConnectionTestAcrossARealPath(t *testing.T) {
 			}
 			// Every reverse transport, every direct carrier, and IP spoofing
 			// both ways.
-			// ONLY narrows the run to one tunnel (see conntestlive.sh).
-			if os.Getenv("ONLY") == "" && len(results) != len(connTestReverse)+len(connTestDirect)+2 {
+			// ONLY narrows the run to one tunnel or a few (see conntestlive.sh).
+			if os.Getenv("ONLY") == "" && len(results) != len(connTestReverse)+len(connTestDirect)+ctNativeCases()+2 {
 				t.Fatalf("%d results\n%s", len(results), out)
 			}
 			if !strings.Contains(string(out), "Works Steadily:") {
@@ -81,11 +83,12 @@ func TestTheConnectionTestAcrossARealPath(t *testing.T) {
 					t.Logf("optional %s skipped: %s", r.Transport, r.Detail)
 					continue
 				}
-				// pck, sni, xdi and the spoofing probes write below netfilter, where
-				// the filter here cannot always reach them; every other carrier
-				// is an ordinary socket the filter sees.
-				raw := r.Transport == "pck" || r.Kind == "spoof" ||
-					(r.Kind == "direct" && (r.Transport == "sni" || ctDirectCarrier(r.Transport) == "xdi"))
+				// pck, sni, xdi — direct or reverse (xDiRvs) — and the spoofing
+				// probes write below netfilter, where the filter here cannot
+				// always reach them; every other carrier is an ordinary socket
+				// the filter sees.
+				raw := r.Transport == "pck" || r.Kind == "spoof" || ctDirectCarrier(r.Transport) == "xdi" ||
+					(r.Kind == "direct" && r.Transport == "sni") || ctIsNativeTransport(r.Transport)
 				switch {
 				case path.filter == "" && r.Status != ctOK:
 					t.Errorf("clean path: %s %s is %s (%s) — %d/%d", r.Kind, r.Transport, r.Status, r.Detail, r.OK, r.Tried)
@@ -109,20 +112,27 @@ func TestConnTestIranSide(t *testing.T) {
 	if n, err := strconv.Atoi(os.Getenv("CT_SOAK")); err == nil {
 		connTestSoak = n
 	}
-	// CT_ONLY=reverse/pck narrows the test to one tunnel, for debugging it.
+	// CT_ONLY=reverse/pck narrows the test to one tunnel, for debugging it,
+	// or to several: CT_ONLY=reverse/tcp,reverse/xdi.
 	if only := os.Getenv("CT_ONLY"); only != "" {
-		kind, tr, _ := strings.Cut(only, "/")
 		connTestReverse, connTestDirect = nil, nil
-		if kind == "reverse" {
-			connTestReverse = []string{tr}
-		} else {
-			connTestDirect = []string{tr}
+		for _, one := range strings.Split(only, ",") {
+			kind, tr, _ := strings.Cut(strings.TrimSpace(one), "/")
+			if kind == "reverse" {
+				connTestReverse = append(connTestReverse, tr)
+			} else {
+				connTestDirect = append(connTestDirect, tr)
+			}
 		}
 	}
-	// CT_REALITY=host:port names the REALITY cover, for a namespace with no
+	// CT_MANAGED_ENC=stealth or stealth+ runs the HTTPS tunnels inside one.
+	if enc := os.Getenv("CT_MANAGED_ENC"); enc != "" {
+		ctManagedEncryption = enc
+	}
+	// CT_VISION=host:port names the Vision cover, for a namespace with no
 	// way to the public covers the test otherwise looks for.
 	s, link, err := StartConnTestIran(ConnTestOptions{Host: os.Getenv("CT_HOST"), Direct: true, SNIDomain: "www.example.com",
-		SpoofSrc: "10.10.10.10", Preset: os.Getenv("CT_PRESET"), RealityTarget: os.Getenv("CT_REALITY")})
+		SpoofSrc: "10.10.10.10", Preset: os.Getenv("CT_PRESET"), VisionTarget: os.Getenv("CT_VISION")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +189,7 @@ func TestTheConnectionTestAcrossAnIPv6OnlyPath(t *testing.T) {
 	script, _ := filepath.Abs(filepath.Join("testdata", "conntestlive.sh"))
 	self, _ := os.Executable()
 	w := t.TempDir()
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	args := []string{"--net", "--mount", "--fork", "--", script}
 	if os.Geteuid() != 0 {
@@ -201,11 +211,20 @@ func TestTheConnectionTestAcrossAnIPv6OnlyPath(t *testing.T) {
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != len(connTestReverse)+len(connTestDirect)+2 {
+	if len(rows) != len(connTestReverse)+len(connTestDirect)+ctNativeCases()+2 {
 		t.Fatalf("missing IPv6 results: %+v", rows)
 	}
 	for _, r := range rows {
-		unsupported := r.Kind == "spoof" || r.Transport == "pck" || ctDirectCarrier(r.Transport) == "xdi" || r.Transport == "sni"
+		// xDi, direct and reverse (xDiRvs), runs over ICMPv6; the rest of
+		// the raw carriers do not.
+		unsupported := r.Kind == "spoof" || r.Transport == "pck" || r.Transport == "sni"
+		if ctIsNativeTransport(r.Transport) {
+			// AmneziaWG and the kernel tunnels bind IPv4 endpoints only.
+			if r.Status != ctSkipped {
+				t.Errorf("native IPv6 verdict: %+v", r)
+			}
+			continue
+		}
 		if unsupported {
 			if r.Status != ctSkipped || !strings.Contains(r.Detail, "IPv6 is not supported") {
 				t.Errorf("raw IPv6 verdict: %+v", r)

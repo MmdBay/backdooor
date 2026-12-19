@@ -3,6 +3,7 @@ package manage
 import (
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -41,7 +42,7 @@ func SetupServer() {
 	if transport == "" {
 		return
 	}
-	if transport == "reality" {
+	if managedTransport(transport) {
 		defer tui.QuickDefaults()()
 		tui.Info("Space/Enter keeps each suggestion; type a replacement to change it.")
 	}
@@ -53,6 +54,14 @@ func SetupServer() {
 	if managedTransport(transport) {
 		s.Transport = "tcp"
 	}
+	if _, _, ok := experimentalBase(transport); ok {
+		_ = switchTransport(&s, transport) // its engine transport and encryption
+	}
+
+	// The two servers, in the order the operator knows them: the tunnel's
+	// name, this server, then the kharej. Both addresses travel in the setup
+	// link, so nothing is asked again on the other side.
+	s.Name = uniqueName(tui.PromptDefault("Tunnel Name", "server-"+transport))
 
 	// The address the kharej will dial, which the setup link carries to it.
 	// The machine's own public address is the default; a domain, or another
@@ -62,12 +71,15 @@ func SetupServer() {
 		detected = ""
 	}
 	host := strings.Trim(strings.TrimSpace(tui.PromptDefault("Iran IP Or Domain (What Kharej Dials)", detected)), "[]")
+	kharejAddr := askKharejAddress()
 
 	// A port alone listens on every address; "85.10.11.51:443" pins it to
 	// one, so another service can hold the same port on another address.
 	portAnswer := ""
-	if transport == "reality" {
-		portAnswer = tui.PromptDefault("Tunnel Port", realityPublicPort())
+	if managedTransport(transport) {
+		portAnswer = tui.PromptDefault("Tunnel Port", managedPublicPort())
+	} else if transport == "ledger" || transport == "tide" || transport == "chameleon" {
+		portAnswer = tui.PromptDefault("Tunnel Port", "8080") // where a log collector listens
 	} else {
 		portAnswer = tui.Prompt("Tunnel Port: ")
 	}
@@ -102,6 +114,11 @@ func SetupServer() {
 		tui.Warn("No Address — The Kharej Will Be Asked For It.")
 	}
 
+	if transport == "chameleon" && !askChameleonCovers(&s, bind.Port, true) {
+		tui.PressEnter()
+		return
+	}
+
 	// A bare 443 is Iran's 443 to the kharej's own 127.0.0.1:443. Elsewhere:
 	// 443=127.0.0.1:2096; several backends: 443=127.0.0.1:2096|127.0.0.1:2097.
 	s.Ports = parsePorts(tui.Prompt("Forwarded Ports (e.g. 443, 8080=127.0.0.1:2096): "))
@@ -115,17 +132,21 @@ func SetupServer() {
 		tui.PressEnter()
 		return
 	}
-	if busy := reverseBusyPorts(s.Ports, s.BindAddr, s.Transport); len(busy) > 0 {
+	busy := reverseBusyPorts(s.Ports, s.BindAddr, s.Transport)
+	for _, p := range chameleonPorts(s.Encryption) {
+		if forwardsPort(s.Ports, p) {
+			busy = append(busy, p)
+		}
+	}
+	if len(busy) > 0 {
 		tui.Error("Already in use on this server: " + strings.Join(busy, ", ") +
 			" — the tunnel port or the web panel's own port is the usual one. Pick other ports.")
 		tui.PressEnter()
 		return
 	}
 
-	s.Name = uniqueName(tui.PromptDefault("Tunnel Name", "server-"+bind.Port))
-
 	// Iran makes the token; the setup link carries it to kharej.
-	if transport == "reality" {
+	if managedTransport(transport) {
 		s.Token = randomToken(64)
 	} else {
 		s.Token = strings.TrimSpace(tui.PromptDefault("Security Token", randomToken(64)))
@@ -142,13 +163,26 @@ func SetupServer() {
 	// The udp transport's forwarded ports are UDP by nature, so it has
 	// nothing to ask here.
 	if transport != "udp" && !managedTransport(transport) {
-		s.AcceptUDP = tui.Confirm("Carry UDP As Well As TCP On Those Ports", false)
+		if !choosePortProtocol(&s, config.PortsTCP) {
+			return
+		}
+	}
+	if !managedTransport(transport) && !chooseEncryption(&s, config.EncNone) {
+		return
+	}
+	if !chooseSpeed(&s) {
+		return
 	}
 
 	// The transport's own questions.
 	if managedTransport(transport) {
 		if !setupManagedCarrier(&s, transport, s.BindAddr, host) {
 			tui.PressEnter()
+			return
+		}
+		// The helper carries an encryption inside it, asked once the helper
+		// is set; the setup link takes the answer to the kharej.
+		if !chooseEncryption(&s, config.EncNone) {
 			return
 		}
 	} else {
@@ -167,7 +201,7 @@ func SetupServer() {
 
 	restartHours, restartMinute := askScheduledRestart()
 
-	extras := linkExtras{hosts: backups, restartHours: restartHours, restartMinute: restartMinute}
+	extras := linkExtras{hosts: backups, peer: kharejAddr, restartHours: restartHours, restartMinute: restartMinute}
 	link := pendingReverseLink(s, host, extras)
 	summariseReverse(s, host, link)
 	if restartHours > 0 {
@@ -180,6 +214,9 @@ func SetupServer() {
 		return
 	}
 	applyLinkExtras(s.Name, extras)
+	if host != "" && host != detected {
+		SetLinkDial(s.Name, host, LinkEdge(s.Name))
+	}
 	if link != "" {
 		tui.Info("Also Under Manage Tunnels → This Tunnel → Setup Link.")
 	}
@@ -197,7 +234,7 @@ func SetupClient() {
 	if transport == "" {
 		return
 	}
-	if transport == "reality" {
+	if managedTransport(transport) {
 		defer tui.QuickDefaults()()
 		tui.Info("Space/Enter keeps each suggestion; type a replacement to change it.")
 	}
@@ -218,10 +255,19 @@ func SetupClient() {
 	if managedTransport(transport) {
 		s.Transport = "tcp"
 	}
+	if _, _, ok := experimentalBase(transport); ok {
+		_ = switchTransport(&s, transport) // its engine transport and encryption
+	}
 
+	// Name, then Iran, then this server: the same order as the Iran side asks.
+	s.Name = uniqueName(tui.PromptDefault("Tunnel Name", "client-"+transport))
 	remoteHost := strings.Trim(strings.TrimSpace(tui.Prompt("Iran IP Or Domain: ")), "[]")
+	kharejAddr := ""
+	if !managedTransport(transport) {
+		kharejAddr = askOwnAddress()
+	}
 	remotePort := ""
-	if transport == "reality" {
+	if managedTransport(transport) {
 		remotePort = tui.PromptDefault("Tunnel Port (From Iran)", "443")
 	} else {
 		remotePort = strings.TrimSpace(tui.Prompt("Tunnel Port: "))
@@ -238,8 +284,6 @@ func SetupClient() {
 		return
 	}
 
-	s.Name = uniqueName(tui.PromptDefault("Tunnel Name", "client-"+remotePort))
-
 	// No default: a token that does not match looks exactly like a blocked
 	// port, and the Iran server is where it was made.
 	s.Token = strings.TrimSpace(tui.Prompt("Security Token (From The Iran Server): "))
@@ -250,9 +294,17 @@ func SetupClient() {
 	}
 
 	// The transport's own questions.
+	if transport == "chameleon" && !askChameleonCovers(&s, remotePort, false) {
+		tui.PressEnter()
+		return
+	}
 	if managedTransport(transport) {
 		if !setupManagedCarrier(&s, transport, s.RemoteAddr, remoteHost) {
 			tui.PressEnter()
+			return
+		}
+		// Typed by hand, the encryption must be the Iran server's.
+		if !chooseEncryption(&s, config.EncNone) {
 			return
 		}
 	} else {
@@ -263,6 +315,11 @@ func SetupClient() {
 		}
 		askSimpleAuth(&s, transport)
 		askPck(&s)
+		// Typed by hand, the speed must be the Iran server's.
+		if !chooseSpeed(&s) {
+			return
+		}
+		useKharejAddr(&s, kharejAddr)
 		askConnectionOptions(&s, remotePort)
 	}
 
@@ -316,7 +373,7 @@ func askConnectionOptions(s *TunnelSpec, remotePort string) {
 				s.Interface = raw
 				break
 			}
-			s.LocalAddr = strings.TrimSpace(tui.PromptDefault("Source Address (Optional)", ""))
+			s.LocalAddr = strings.TrimSpace(tui.PromptDefault("Source Address (Optional)", s.LocalAddr))
 		}
 	}
 
@@ -337,7 +394,10 @@ func askConnectionOptions(s *TunnelSpec, remotePort string) {
 	if len(s.FallbackAddrs) > 0 {
 		// Every address must reach the SAME server — a second IP of it,
 		// another port, or a CDN edge in front of it.
-		if tui.Confirm("Automatic Failover To The Healthiest Address", false) {
+		if !supportsAddressHealth(s) {
+			tui.Info("Automatic Failover Is Not Offered On This Transport (No TCP Port To Check); A Backup Is Still Tried When A Connection Fails.")
+			s.LoadBalance = tui.Confirm("Load Balance Over All Addresses", false)
+		} else if tui.Confirm("Automatic Failover To The Healthiest Address", false) {
 			s.HealthFailover = true
 		} else {
 			s.LoadBalance = tui.Confirm("Load Balance Over All Addresses", false)
@@ -361,9 +421,9 @@ func setupClientFromLink(chosen string) {
 		tui.PressEnter()
 		return
 	}
-	if link.Tr != chosen {
-		tui.Warn("This link is for a " + transportLabel(link.Tr) + " tunnel, not " + transportLabel(chosen) +
-			" — setting up " + transportLabel(link.Tr) + ", as the Iran server has it.")
+	if tr := linkTransport(link); tr != chosen {
+		tui.Warn("This link is for a " + transportLabel(tr) + " tunnel, not " + transportLabel(chosen) +
+			" — setting up " + transportLabel(tr) + ", as the Iran server has it.")
 	}
 
 	host := strings.Trim(strings.TrimSpace(link.Host), "[]")
@@ -378,6 +438,12 @@ func setupClientFromLink(chosen string) {
 
 	s := reverseClientFromLink(link, host)
 	s.Name = uniqueName(tui.PromptDefault("Tunnel Name", s.Name))
+	switch {
+	case s.LocalAddr != "":
+		tui.Info("Iran: " + host + " · This Server: " + s.LocalAddr + " (From The Link) — The Tunnel Leaves By It.")
+	case link.KharejAddr != "":
+		tui.Warn("The Link Names " + link.KharejAddr + " As This Server's Address, But It Is Not On This Machine — The Route Chooses.")
+	}
 
 	// What the link cannot carry, because it is this side's own answer: a CDN
 	// edge to reach Iran through, PCK's flag pattern and interface, a proxy or
@@ -436,6 +502,12 @@ func reverseClientFromLink(link ShareLink, host string) TunnelSpec {
 	if link.MuxVer > 0 {
 		s.MuxVersion = link.MuxVer
 	}
+	s.Encryption = link.encryptionOf()
+	if _, _, ok := experimentalBase(link.Tr); ok {
+		_ = switchTransport(&s, link.Tr) // its engine transport and encryption
+	}
+	s.Speed = link.speedOf()
+	s.SetSpeed(s.Speed.SpeedMode())
 	if link.Tr == "kcp" {
 		s.KCPDataShards, s.KCPParityShards = link.FECData, link.FECParity
 	}
@@ -451,7 +523,7 @@ func reverseClientFromLink(link ShareLink, host string) TunnelSpec {
 		}
 		s.FallbackAddrs = append(s.FallbackAddrs, h)
 	}
-	if len(s.FallbackAddrs) > 0 {
+	if len(s.FallbackAddrs) > 0 && supportsAddressHealth(&s) {
 		s.HealthFailover = true
 	}
 	// The carrier chain is paired: the kharej sweeps the list the Iran side
@@ -463,8 +535,23 @@ func reverseClientFromLink(link ShareLink, host string) TunnelSpec {
 	}
 	if managedTransport(link.Tr) {
 		managedClientFromLink(&s, link, host)
+	} else {
+		useKharejAddr(&s, link.KharejAddr)
 	}
 	return s
+}
+
+// useKharejAddr leaves by the address the Iran side was told this server has,
+// when it is one of this machine's own: on a server with several addresses the
+// tunnel then leaves from that one rather than the route's default. An address
+// that is not on this machine — a NAT's outside address, a typo — is left
+// alone, because binding to it would stop the tunnel from connecting at all.
+func useKharejAddr(s *TunnelSpec, addr string) {
+	addr = strings.Trim(strings.TrimSpace(addr), "[]")
+	if addr == "" || s.LocalAddr != "" || net.ParseIP(addr) == nil || !localAddrExists(addr) {
+		return
+	}
+	s.LocalAddr = addr
 }
 
 // pendingReverseLink is the setup link the Iran tunnel will have once it is
@@ -500,15 +587,30 @@ func summariseReverse(s TunnelSpec, host, link string) {
 
 	if s.Role == "server" {
 		row("Listens On", managedEndpoint(s))
+		switch {
+		case s.XrayServer.Vision():
+			row("Cover Site", s.XrayServer.Target)
+		case s.XrayServer.Enabled():
+			row("TLS Name", s.XrayServer.ServerName)
+			row("Certificate", managedCertLabel(s.XrayServer.Certificate))
+		case s.NaiveServer.Enabled():
+			row("Certificate", managedCertLabel(s.NaiveServer.Certificate))
+		}
 		if host != "" {
 			row("Kharej Dials", net.JoinHostPort(host, addrPort(managedEndpoint(s))))
 		}
-		ports := strings.Join(s.Ports, ", ")
-		if s.AcceptUDP {
-			ports += "  (TCP + UDP)"
-		}
+		ports := strings.Join(s.Ports, ", ") + "  (" + portProtocolLabel(s.PortProtocol()) + ")"
 		row("Forwarded Ports", ports)
 		row("Kharej Serves", strings.Join(forwardTargets(s.Ports), ", "))
+		if ports := chameleonPorts(s.Encryption); len(ports) > 0 {
+			row("Cover Ports", strings.Join(ports, ", ")+"  (open them too)")
+		}
+		if s.Encryption.Encrypted() && experimentalOf(s.Transport, s.Encryption.EncryptionMode()) == "" {
+			row("Encryption", encryptionLabel(s.Encryption.EncryptionMode()))
+		}
+		if s.Speed.Stripes() > 0 {
+			row("Speed", speedLabel(s.Speed))
+		}
 		if needsTLS(s.Transport) {
 			switch {
 			case s.ACMEDomain != "":
@@ -524,6 +626,15 @@ func summariseReverse(s TunnelSpec, host, link string) {
 		}
 	} else {
 		row("Dials", managedEndpoint(s))
+		if s.XrayClient.Vision() {
+			row("Cover Site", s.XrayClient.ServerName)
+		}
+		if managedTransport(selectedTransport(s)) && s.Encryption.Encrypted() {
+			row("Encryption", encryptionLabel(s.Encryption.EncryptionMode()))
+		}
+		if s.Speed.Stripes() > 0 {
+			row("Speed", speedLabel(s.Speed))
+		}
 		if s.EdgeIP != "" {
 			row("Edge IP", s.EdgeIP)
 		}
@@ -677,4 +788,136 @@ func finishSetup(s TunnelSpec) bool {
 		tui.Warn(fmt.Sprintf("Tunnel %q Created But Not Active — Check Its Log.", s.Name))
 	}
 	return true
+}
+
+// chameleonOwnPorts is what the wizard suggests for the covers that get a
+// port of their own, in ChameleonCoverNames order after Ledger, which keeps
+// the tunnel port: ports other HTTPS and plain services use.
+var chameleonOwnPorts = []int{2083, 2087, 8443, 2053, 2096, 8880, 2052, 2082}
+
+// askChameleonCovers asks where Chameleon's covers listen: Ledger on the
+// tunnel port and Sudoku, its entropy layout and Stealth+ on ports of their
+// own (free ones suggested), or all four on the tunnel port. The kharej,
+// typed by hand, gives the ports as the Iran server has them.
+func askChameleonCovers(s *TunnelSpec, tunnelPort string, iran bool) bool {
+	own := []string{config.CoverSudoku, config.CoverEntropy, config.CoverStealth}
+	question := "Ports For Sudoku, Entropy, Stealth+ (Empty: All On The Tunnel Port)"
+	suggest := ""
+	if iran {
+		if !tui.Confirm("Give Each Cover A Port Of Its Own", true) {
+			s.Encryption.Chameleon = nil
+			return true
+		}
+		question = "Ports For Sudoku, Entropy, Stealth+"
+		var free []string
+		for _, p := range chameleonOwnPorts {
+			if ps := strconv.Itoa(p); ps != tunnelPort && !portHeld(net.JoinHostPort("", ps)) {
+				free = append(free, ps)
+			}
+			if len(free) == len(own) {
+				break
+			}
+		}
+		suggest = strings.Join(free, ", ")
+	}
+	answer := strings.TrimSpace(tui.PromptDefault(question, suggest))
+	if answer == "" {
+		s.Encryption.Chameleon = nil
+		return true
+	}
+	ports := strings.FieldsFunc(answer, func(r rune) bool { return r == ',' || r == ' ' })
+	if len(ports) != len(own) {
+		tui.Error(fmt.Sprintf("Give %d ports, one for each of Sudoku, Entropy and Stealth+.", len(own)))
+		return false
+	}
+	list := []string{config.CoverLedger}
+	for i, p := range ports {
+		if !validPort(p) || p == tunnelPort || slices.Contains(ports[:i], p) {
+			tui.Error(p + " Is Not A Free Port Of Its Own.")
+			return false
+		}
+		if iran && portHeld(net.JoinHostPort("", p)) {
+			tui.Error(p + " Is Already In Use On This Server.")
+			return false
+		}
+		list = append(list, own[i]+":"+p)
+	}
+	s.Encryption.Chameleon = list
+	return true
+}
+
+// chameleonPorts is the ports Chameleon's covers have of their own.
+func chameleonPorts(e config.EncryptionConfig) []string {
+	if e.EncryptionMode() != config.EncChameleon {
+		return nil
+	}
+	var out []string
+	for _, item := range e.Chameleon {
+		if _, p, ok := strings.Cut(item, ":"); ok {
+			out = append(out, strings.TrimSpace(p))
+		}
+	}
+	return out
+}
+
+// forwardsPort reports whether one of the forwarded port specs listens on
+// port.
+func forwardsPort(specs []string, port string) bool {
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		return false
+	}
+	for _, spec := range specs {
+		local, _, _ := strings.Cut(strings.TrimSpace(spec), "=")
+		local = strings.TrimSpace(local)
+		if _, p, err := net.SplitHostPort(local); err == nil {
+			local = p
+		}
+		lo, hi, isRange := strings.Cut(local, "-")
+		if !isRange {
+			hi = lo
+		}
+		from, err1 := strconv.Atoi(strings.TrimSpace(lo))
+		to, err2 := strconv.Atoi(strings.TrimSpace(hi))
+		if err1 == nil && err2 == nil && from <= n && n <= to {
+			return true
+		}
+	}
+	return false
+}
+
+// askKharejAddress asks for the kharej server's own address, the second of the
+// two a setup asks for. It is optional: blank records nothing, and the link then
+// leaves the kharej to its own default route. A server with several addresses is
+// where it matters — the link tells the kharej which one to leave by.
+func askKharejAddress() string {
+	for {
+		raw := tui.PromptDefault("Kharej IP Or Domain (Blank = Not Recorded)", "")
+		a, err := cleanAddress("the kharej address", raw)
+		if err == nil {
+			return a
+		}
+		tui.Error(err.Error())
+	}
+}
+
+// askOwnAddress asks this kharej server's own address, to leave by when the
+// server has several. Blank leaves it to the route; an address that is not on
+// this machine is refused at once, because binding to it would stop the tunnel
+// from connecting.
+func askOwnAddress() string {
+	for {
+		raw := tui.PromptDefault("This Server's IP (Blank = Automatic)", "")
+		a, err := cleanAddress("this server's address", raw)
+		switch {
+		case err != nil:
+			tui.Error(err.Error())
+		case a == "":
+			return ""
+		case net.ParseIP(a) == nil || !localAddrExists(a):
+			tui.Error(a + " Is Not An Address On This Server.")
+		default:
+			return a
+		}
+	}
 }

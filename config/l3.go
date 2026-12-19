@@ -148,6 +148,10 @@ type L3Config struct {
 	// FECParity is how many parity packets accompany each group. Both ends must
 	// agree on this and on fec_data.
 	FECParity int `toml:"fec_parity"`
+	// FECAuth signs every data and parity frame with the tunnel token, so a
+	// forged one cannot spoil a group. It needs fec_data and fec_parity, costs
+	// 16 bytes of MTU, and both ends must set it the same.
+	FECAuth bool `toml:"fec_auth"`
 
 	// Preset is the name of the tuning profile the two keys below came from.
 	// It is a label: the engine reads the values, not this.
@@ -203,6 +207,10 @@ type L3Config struct {
 	// tunnel should not silently start carrying every QUIC flow on port 443.
 	AcceptUDP bool `toml:"accept_udp"`
 
+	// PortProtocol is what the mapped ports carry: "tcp", "udp" or "both".
+	// Empty falls back to accept_udp, as in files written before it.
+	PortProtocol string `toml:"port_protocol"`
+
 	// MaxConnections and BandwidthMbps cap the forwarded ports above
 	// (0 = unlimited each). They do not apply to routed traffic: the tunnel
 	// carries whatever the kernel puts into the interface, which has no
@@ -220,6 +228,10 @@ type L3Config struct {
 	// Embedded the same way for the pck_* keys, read only when
 	// carrier = "pck".
 	PckConfig
+
+	// Embedded the same way for the masque_* keys, read only when
+	// carrier = "masque". Verified TLS and a loopback-only UDP target.
+	MasqueConfig
 
 	// The pck_* keys below tune the PCK engine and are read only when carrier is
 	// "pck". Every one is optional: left out, it comes from the preset the file
@@ -274,9 +286,40 @@ func (l L3Config) Enabled() bool {
 	return strings.TrimSpace(l.Mode) != ""
 }
 
+// OnIran reports whether this end of a layer-3 tunnel is the Iran server.
+//
+// For every carrier but one it is the end that dials: Iran reaches out to the
+// kharej. MASQUE is the exception, on purpose: its listening end needs a
+// certificate for a name the other end can verify, and that is Iran, which has
+// the domain. So there the Iran end listens and the kharej dials, and what the
+// mode says is not what the geography is. Everything that wants to know which
+// server it is looking at asks here, not at the mode.
+func (l L3Config) OnIran() bool {
+	listens := strings.EqualFold(strings.TrimSpace(l.Mode), "listen")
+	if strings.EqualFold(strings.TrimSpace(l.Carrier), "masque") {
+		return listens
+	}
+	return !listens
+}
+
 // AutoMTUEnabled reports whether the path should be measured. A pointer in the
 // struct and a method here, because the answer for a key that is absent is
 // "yes" — and a plain bool cannot tell an absent key from an explicit false.
 func (l L3Config) AutoMTUEnabled() bool {
 	return l.AutoMTU == nil || *l.AutoMTU
 }
+
+// ForwardsUDP reports whether the mapped ports carry UDP.
+func (c L3Config) ForwardsUDP() bool {
+	switch c.PortProtocol {
+	case PortsUDP, PortsBoth:
+		return true
+	case PortsTCP:
+		return false
+	}
+	return c.AcceptUDP
+}
+
+// ForwardsTCP reports whether the mapped ports listen for TCP: always,
+// unless the tunnel was set up to carry UDP only.
+func (c L3Config) ForwardsTCP() bool { return c.PortProtocol != PortsUDP }

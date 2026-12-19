@@ -3,6 +3,7 @@ package tunnelspec
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -74,7 +75,17 @@ type Spec struct {
 	SOPinTCP       bool
 	AggressivePool bool
 	AcceptUDP      bool
-	LogLevel       string
+	// UDPOnly forwards the ports over UDP alone (AcceptUDP is then true too);
+	// see PortProtocol.
+	UDPOnly bool
+	// Encryption is what wraps the tunnel's connections on the stream
+	// transports (encryption, splash, shadow_sni); both ends carry the same.
+	// See config.EncryptionConfig.
+	Encryption config.EncryptionConfig
+	// Speed is how tcp and tcpmux speed themselves up (speed,
+	// stripe_conns); both ends carry the same. See config.SpeedConfig.
+	Speed    config.SpeedConfig
+	LogLevel string
 	// LogFormat is "" for human-readable output or "json" for machine parsing.
 	LogFormat string
 
@@ -294,6 +305,9 @@ func (s Spec) Render() string {
 		// out so the file says what the tunnel does rather than relying on a
 		// default that has changed once already.
 		p("accept_udp = %t\n", s.AcceptUDP)
+		p("port_protocol = %q\n", s.PortProtocol())
+		s.writeEncryption(p)
+		s.writeSpeed(p)
 		if needsTLS(s.Transport) {
 			p("tls_cert = %q\n", s.TLSCert)
 			p("tls_key = %q\n", s.TLSKey)
@@ -394,6 +408,8 @@ func (s Spec) Render() string {
 	if needsTLS(s.Transport) && s.SimpleAuth {
 		p("simple_auth = true\n")
 	}
+	s.writeEncryption(p)
+	s.writeSpeed(p)
 	if s.Proxy != "" {
 		p("proxy = %q\n", s.Proxy)
 	}
@@ -471,12 +487,12 @@ func (s Spec) validateNaive() error {
 	if s.Role == "client" && s.NaiveClient.Enabled() && !s.NaiveServer.Enabled() {
 		return naive.ValidateClient(&cfg.Client)
 	}
-	return fmt.Errorf("Naive helper settings do not match the tunnel role")
+	return fmt.Errorf("Native helper settings do not match the tunnel role")
 }
 
 func (s Spec) validateHelpers() error {
 	if err := s.validateNaive(); err != nil {
-		return fmt.Errorf("Naive configuration: %w", err)
+		return fmt.Errorf("Native configuration: %w", err)
 	}
 	if err := s.validateXray(); err != nil {
 		return fmt.Errorf("Xray configuration: %w", err)
@@ -524,4 +540,134 @@ func (s Spec) writeFallbackChain(p func(string, ...any), b *strings.Builder) {
 	if s.FallbackDwell > 0 {
 		p("fallback_dwell = %d\n", s.FallbackDwell)
 	}
+}
+
+// PortProtocol is what the forwarded ports carry: "tcp", "udp" or "both".
+// UDP alone on a transport that forwards TCP only (the tunnel was moved to
+// one) reads as TCP, so the file written never asks for ports that listen for
+// nothing.
+func (s Spec) PortProtocol() string {
+	switch {
+	case !s.AcceptUDP:
+		return config.PortsTCP
+	case s.UDPOnly:
+		if !slices.Contains(s.PortProtocols(), config.PortsUDP) {
+			return config.PortsTCP
+		}
+		return config.PortsUDP
+	}
+	return config.PortsBoth
+}
+
+// SetPortProtocol sets what the forwarded ports carry; anything but "udp" or
+// "both" is TCP.
+func (s *Spec) SetPortProtocol(v string) {
+	s.AcceptUDP = v == config.PortsUDP || v == config.PortsBoth
+	s.UDPOnly = v == config.PortsUDP
+}
+
+// writeEncryption writes the encryption keys, and only when one is set: a
+// tunnel without one keeps a file byte-identical to what it was.
+func (s Spec) writeEncryption(p func(string, ...any)) {
+	e := s.Encryption
+	if !e.Encrypted() && !e.Splash {
+		return
+	}
+	if e.Encrypted() {
+		p("encryption = %q\n", e.EncryptionMode())
+	}
+	if e.Splash {
+		p("splash = true\n")
+	}
+	if e.ShadowSNI != "" && e.EncryptionMode() == config.EncShadow {
+		p("shadow_sni = %q\n", e.ShadowSNI)
+	}
+	if len(e.Chameleon) > 0 && e.EncryptionMode() == config.EncChameleon {
+		quoted := make([]string, len(e.Chameleon))
+		for i, c := range e.Chameleon {
+			quoted[i] = fmt.Sprintf("%q", c)
+		}
+		p("chameleon = [%s]\n", strings.Join(quoted, ", "))
+	}
+}
+
+// managed reports whether a managed HTTPS helper (Naive, XHTTP, Vision)
+// carries the tunnel.
+func (s Spec) managed() bool {
+	return s.NaiveServer.Enabled() || s.NaiveClient.Enabled() || s.XrayServer.Enabled() || s.XrayClient.Enabled()
+}
+
+// EncryptionModes is what this spec's transport can be encrypted with, none
+// first; nil for a transport that takes no encryption. A managed HTTPS
+// helper carries one inside it.
+func (s Spec) EncryptionModes() []string {
+	if s.managed() {
+		return config.ManagedEncryptionModes
+	}
+	return config.EncryptionModes(config.TransportType(s.Transport))
+}
+
+// SetEncryption sets the encryption mode, falling back to none for a mode
+// the transport does not carry, and drops a splash the result cannot carry.
+func (s *Spec) SetEncryption(mode string) {
+	if mode == "" || !slices.Contains(s.EncryptionModes(), mode) {
+		mode = config.EncNone
+	}
+	s.Encryption.Encryption = mode
+	if mode == config.EncNone {
+		s.Encryption.Encryption = ""
+	}
+	if mode != config.EncChameleon {
+		s.Encryption.Chameleon = nil // Chameleon's covers go with it
+	}
+	if s.Encryption.Splash && !config.SplashAllowed(config.TransportType(s.Transport), mode) {
+		s.Encryption.Splash = false
+	}
+	s.SetSpeed(s.Speed.SpeedMode()) // Tide takes no stripe
+}
+
+// writeSpeed writes the speed keys, and only when one is set and the tunnel
+// carries it: a tunnel without one keeps a file byte-identical to what it
+// was.
+func (s Spec) writeSpeed(p func(string, ...any)) {
+	if s.Speed.Stripes() == 0 || !s.stripeAllowed() {
+		return
+	}
+	p("speed = %q\n", config.SpeedStripe)
+	if s.Speed.StripeConns != 0 {
+		p("stripe_conns = %d\n", s.Speed.StripeConns)
+	}
+}
+
+func (s Spec) stripeAllowed() bool {
+	return config.StripeAllowed(config.TransportType(s.Transport), s.Encryption.EncryptionMode(), s.managed())
+}
+
+// SpeedModes is what this spec's tunnel can speed itself up with, none
+// first; just none for one that takes nothing.
+func (s Spec) SpeedModes() []string {
+	if s.stripeAllowed() {
+		return config.SpeedModes
+	}
+	return []string{config.SpeedNone}
+}
+
+// SetSpeed sets the speed mode, falling back to none for one the tunnel does
+// not carry; stripe_conns goes with stripe.
+func (s *Spec) SetSpeed(mode string) {
+	if mode != config.SpeedStripe || !s.stripeAllowed() {
+		s.Speed = config.SpeedConfig{}
+		return
+	}
+	s.Speed.Speed = mode
+}
+
+// PortProtocols is what this spec's transport can forward, for a setup form:
+// the udp transport forwards UDP alone, every other one all three.
+func (s Spec) PortProtocols() []string {
+	switch s.Transport {
+	case "udp":
+		return []string{config.PortsUDP}
+	}
+	return []string{config.PortsTCP, config.PortsUDP, config.PortsBoth}
 }

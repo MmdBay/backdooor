@@ -20,7 +20,7 @@ const (
 	// --- Product identity ---------------------------------------------------
 
 	// Version of the backpack engine.
-	Version = "v2.0.0"
+	Version = "v2.1.0"
 
 	// RepoOwner/RepoName identify the GitHub repository used by the installer
 	// and the release-based updater. Fork-owned — not AminMGMT upstream.
@@ -37,8 +37,8 @@ const (
 	// UpstreamRepoOwner / UpstreamReleasePublicKey are the AminMGMT values this
 	// fork must never trust again. RefuseUpstreamTrust fails closed if either
 	// is still wired into this build.
-	UpstreamRepoOwner         = "AminMGMT"
-	UpstreamReleasePublicKey  = "uDVeC9NUFceAuhg53ZWbBNTVSaMC8tEvtwWmcDZmV9Q="
+	UpstreamRepoOwner        = "AminMGMT"
+	UpstreamReleasePublicKey = "uDVeC9NUFceAuhg53ZWbBNTVSaMC8tEvtwWmcDZmV9Q="
 
 	// --- On-disk layout (VPS paths the manage layer assumes) ----------------
 

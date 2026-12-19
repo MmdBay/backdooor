@@ -18,13 +18,18 @@ heavy on ICMP rate limits.
 **Requirements:** Linux, root (or `cap_net_raw`) on **both** ends. Startup is
 refused with a plain message if the raw socket is not available.
 
+**IPv4 or IPv6.** xDi runs over ICMPv6 as well: give the kharej the Iran
+server's IPv6 address, and bind the Iran server to `[::]:<port>`. One tunnel is
+one family — an IPv6 bind takes ICMPv6 only — and over IPv6 the guard rules go
+into `ip6tables`.
+
 > Read [TCP](tcp.md) for the parts of the wizard not covered here.
 
 ---
 
 ## The setup
 
-The TCP walkthrough, with **`Experimental` → `xDi (ICMP)`** on both ends.
+The TCP walkthrough, with **`ICMP` → `xDiRvs`** on both ends (`transport = "xdi"` in the file).
 
 The differences are all consequences of ICMP having **no ports**:
 
@@ -95,7 +100,10 @@ If TCP or UDP works at all on your route, use it instead.
 
 **پیش‌نیاز:** لینوکس و دسترسی root روی **هر دو** طرف.
 
-راه‌اندازی مثل [TCP](tcp.md) با انتخاب `Experimental` → `xDi (ICMP)` در دو طرف.
+روی **IPv6** هم کار می‌کند (ICMPv6): به خارج آدرس IPv6 سرور ایران را بدهید و
+سرور ایران را روی `[::]:<port>` بایند کنید.
+
+راه‌اندازی مثل [TCP](tcp.md) با انتخاب `ICMP` → `xDiRvs` در دو طرف (در فایل `transport = "xdi"`).
 چون ICMP پورت ندارد: پورت تونل فقط اسم و شناسهٔ session است و **نیازی به باز
 کردنش در فایروال نیست**، اما **ICMP باید در دو جهت باز باشد**. قبل از هر کاری از
 سرور خارج `ping -c3 IRAN_IP` بگیر؛ اگر پینگ ساده کار نکند، این ترنسپورت هم کار

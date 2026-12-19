@@ -22,18 +22,41 @@ long form. For *how to set a tunnel up*, use the
 | 3 | **Manage** | Everything about existing tunnels, plus the diagnostics. [↓](#3-manage) |
 | 4 | **Backup & Restore** | The whole configuration as one `.tar.gz`. [↓](#4-backup--restore) |
 | 5 | **Web Panel** | The monitoring dashboard — port, login, certificate. [↓](#5-web-panel) |
-| 6 | **Optimize** | Applies system-wide kernel/network tuning: BBR + fq, socket-buffer ceilings, file-descriptor limits. Answer yes and it prints each change. A reboot is recommended for the file-limit changes. It also keeps the kernel's own ephemeral port range (`32768 60999`) rather than widening it, and reserves the ports your tunnels listen on — see [what it does to ports](#optimize-and-your-service-ports) |
+| 6 | **Optimize** | Two entries. **Apply Network Optimizations** applies system-wide kernel/network tuning: BBR + fq, socket-buffer ceilings, file-descriptor limits; answer yes and it prints each change. **High-Concurrency Profile** turns on or off the opt-in profile that widens the source ports to `10240 65535` for a server carrying very many connections (every tunnel port stays reserved, no tunnel restarts) — the menu's side of `backpack tune high-concurrency` and `backpack tune restore`, and of the panel's *Server tuning* card. A reboot is recommended for the file-limit changes. It also keeps the kernel's own ephemeral port range (`32768 60999`) rather than widening it, and reserves the ports your tunnels listen on — see [what it does to ports](#optimize-and-your-service-ports) |
 | 7 | **Telegram Bot** | Reports, alerts and control from Iran. [↓](#7-telegram-bot) |
 | 8 | **Update** | Verified update with automatic rollback. [↓](#8-update) |
 | 9 | **Uninstall** | Removes everything Backpack installed. |
 | 10 | **Exit** | |
 
-Connection Test includes **Naive / HTTP2**, **XHTTP / TLS** and **REALITY / Vision**.
-Install the optional pinned helpers on both servers (`BP_HELPERS=naive,xray`);
-a missing helper is shown as **SKIPPED** with its reason. Iran automatically
-selects a reachable REALITY cover endpoint after verifying its certificate,
-TLS 1.3 and HTTP/2 support; no cover question is asked. If no candidate is
-reachable, only REALITY is skipped with its reason. Naive and XHTTP use a temporary certificate verified
+Connection Test includes **Native**, **XHTTP** and **Vision**.
+
+**Gaming mode.** The menu's *Measure* question offers *Full Test* or *Gaming*.
+Gaming is for someone who plays or calls over the tunnel: it echoes every
+transport ten times a second for thirty seconds instead of once a second for a
+minute, runs no speed test, and shows what a game feels — round trip, jitter
+(`±3ms`), the worst echo and the share lost. A transport is good if it lost at
+most one echo in a hundred. The best one is ranked by latency: the average round
+trip, plus twice the jitter, plus ten milliseconds for every percent lost. The
+whole run is about two minutes, and it combines with *Only Some*.
+
+**Testing only some transports.** After the preset, the Iran side asks *All* or
+*Only Some*. For *Only Some* it lists every transport by its id and takes a
+comma-separated list: `tcp, wsmux, kcp`. A name that two kinds share (`pck`,
+`xdi`) means both; `direct/pck` or `reverse/xdi` means one. Anything that is not
+a transport is refused with the choices, and only direct names with direct tests
+off (no root) is refused too, rather than running a test of nothing. A limited
+test is a few minutes instead of most of an hour. Nothing changes on the kharej:
+it builds what the Iran side started.
+The pinned helpers are installed by the test itself when they are missing
+(see [Helpers without the installer](transports.md#helpers-without-the-installer)).
+An Iran server that cannot reach GitHub gets them from the kharej: it fetches
+the pinned releases for Iran's architecture and hands them over, and Iran
+installs them only if their checksums match. Only a helper neither side could
+get is shown as **SKIPPED**, with the reason. Iran automatically selects a
+reachable Vision cover endpoint after verifying its certificate, TLS 1.3 and
+HTTP/2 support, trying more sites when the usual three fail; no cover
+question is asked. If none is reachable, only Vision is skipped with its
+reason. Native and XHTTP use a temporary certificate verified
 by the peer; private keys remain on Iran and all temporary files are removed
 when the test ends. Use matching Backpack builds on both sides. An **OK** row
 requires every scheduled echo and the checked bulk transfer to complete;
@@ -42,7 +65,7 @@ interruption, corruption and setup failures cannot pass as steady traffic.
 Managed HTTPS tunnels created on Iran also export a **Setup Link** for Kharej's
 terminal or `backpack link apply`. It carries the public endpoint, internal
 reverse port, matching helper credentials, and private certificate trust when
-needed. REALITY carries only its public key; server private keys and local
+needed. Vision carries only its public key; server private keys and local
 binary paths are never included. Both servers need the same updated build and
 the optional helpers. Generate the link on Iran.
 
@@ -50,6 +73,17 @@ A red banner above the menu appears when a newer release exists. It reads a
 cached answer, so a slow or blocked GitHub never delays the menu.
 
 ---
+
+### Connection Test history
+
+Tests run from the menu or the panel are kept under
+`/etc/backpack/connection-tests` (the newest 100, measurements only: no links,
+tokens or error text). **Connection Test → History** shows them, and so does:
+
+```bash
+backpack test history [--json]
+backpack test compare [--json]   # each tunnel across the completed runs
+```
 
 ## 1 & 2 — the setup wizards
 
@@ -66,7 +100,7 @@ server pastes.
 
 | Prompt | Notes |
 |---|---|
-| **Select Transport Family** / **Select … Transport** | TCP / UDP / WebSocket, then the variant. [Transports](transports.md) |
+| **Select Transport Family** / **Select … Transport** | TCP / UDP / WebSocket / HTTPS / ICMP (**xDiRvs**), then the variant. [Transports](transports.md) |
 | **Iran IP Or Domain (What Kharej Dials)** | this server's detected public IP is the default; the setup link carries it to kharej |
 | **Backup Addresses For The Kharej** | optional — this server's other IPs, a domain, a CDN edge (`host` or `host:port`). The link carries them and the kharej fails over to them on its own |
 | **Tunnel Port** | what the client dials. Refused if already in use for that protocol. `85.10.11.51:443` pins it to one address — see [Port mappings](port-mappings.md#binding-to-one-local-address) |
@@ -79,6 +113,7 @@ server pastes.
 | **Simple Token Auth** `[y/N]` | wss/wssmux only — for a TLS-terminating proxy in front |
 | **TCP Flag Pattern** / interface override | the reverse `pck` transport only. [TCP + PCK](tcp-pck.md) |
 | **Send Real Client IP (PROXY Protocol)** `[y/N]` | where the transport can carry it. [Real client IP](real-client-ip.md) |
+| **Strict Peer Authentication** (Edit) | Refuses a peer that does not prove itself on the handshake, so the token never crosses the wire. Offered on the transports that have the handshake (tcp, tcpmux, ws, wss, wsmux, wssmux, udp). The other end must be v2.0.0 or later or it is locked out; a setup link from v2.0.0 turns it on for both. The panel has the same switch. |
 | **How Should The Tunnel Be Tuned?** | [Presets](performance-presets.md) |
 | **Fine-Tune The Advanced Settings** `[y/N]` | [↓ the advanced settings](#the-advanced-settings-fine-tune) |
 | **Restart This Tunnel On Both Servers Every N Hours (0 = Off)** | off by default — the tunnel recovers from a dropped path on its own. When set, both servers restart it at the same moment (a systemd timer in UTC; the link carries the schedule). Hours count from midnight UTC, so under a day the interval is rounded down to one that divides the day (1, 2, 3, 4, 6, 8, 12); 24 and over, to whole days |
@@ -112,7 +147,7 @@ server pastes. The Iran questions, in order:
 
 | Prompt | Notes |
 |---|---|
-| **How Should The Packets Travel?** | **xDi**, **PCK**, **IP Spoofing**, **SNI Spoofing**, **GRE**, in that order; both ends choose the same one. `udp` and `quic` were removed in v2.0.0. **PCK** and **GRE** have their own, shorter questions — see below |
+| **How Should The Packets Travel?** | **xDi**, **PCK**, **IP Spoofing**, **SNI Spoofing**, **MASQUE**, **GRE**, in that order; both ends choose the same one. `udp` and `quic` were removed in v2.0.0. **PCK**, **MASQUE** and **GRE** have their own, shorter questions — see below. **MASQUE** is the one where Iran *listens* (it needs a domain and a certificate and key on that server) and the kharej dials; see [the MASQUE carrier](masque-carrier.md) |
 | **Kharej IP Or Domain** | Iran dials out, so it needs no inbound port of its own |
 | **Tunnel Port** `[9000]` | what kharej binds and Iran reaches |
 | **Forwarded Ports (Blank For TUN)** | optional. Blank is a plain private network that routes what it is given. A port something here already listens on (the panel's `7777`) is refused |
@@ -217,6 +252,7 @@ Side?** — **Setup Link** (paste the line; only the name is asked) or
 | **Status** | A live table of every tunnel: role, transport, state, uptime, traffic. |
 | **Health Check** | Tests the server, the panel and every tunnel, and prints a **fix** under each problem it finds. Start here when something is wrong. [More](health-check.md) |
 | **Link Test** | Measures the real route (latency, jitter, loss) and recommends a transport with matching timers. On a lossy link it names the exact FEC ratio and offers to apply it. [More](choosing-a-transport.md) |
+| **Ping All** | Latency and loss to the far end of every tunnel at once, one line a tunnel (a client measures the server it dials, a server the peer connected to; tunnels sharing a server are measured once). The panel's *Ping all* and the Telegram bot's *Ping all* show the same list. |
 | **Exit Health** | Scores and ranks every server address of a tunnel by `rtt + 2·jitter + 20·loss%`, and offers to pin the healthiest as the primary. The manual companion to health failover. |
 | **IP Spoofing Tester** | Two-node test that finds which forged source IPs actually cross the path. [More](ip-spoofing.md#the-ip-spoofing-tester) |
 | **Tunnel Metrics** | Traffic and connections per transport and, on KCP, retransmits, loss and packets repaired by FEC. Totals survive restarts. [More](tunnel-metrics.md) |
@@ -482,6 +518,24 @@ range back.
 
 <div dir="rtl">
 
+## Many connections: `backpack tune`
+
+```bash
+sudo backpack tune high-concurrency --reserve-ports 62050,62051
+sudo backpack tune restore
+sudo backpack tune path-mtu <tunnel-name> <measured-ipv4-mtu>
+```
+
+`high-concurrency` is for a server that runs out of source ports, which one
+busy local backend can cause. It first reserves what is already reserved, the
+TCP ports something is listening on and the tunnels' ports, then widens the
+ephemeral range to 10240-65535 and turns busy polling off. Name fixed UDP
+services and stopped services yourself with `--reserve-ports`. It is opt-in,
+survives a reboot and Optimize, and `restore` puts the original values back.
+
+`path-mtu` sets the tunnel's TCP MSS from a measured path MTU (MTU − 40) and
+restarts that tunnel. Run it on both ends; `0` clears it.
+
 ## خلاصهٔ فارسی
 
 همه‌چیز از یک منو در دسترس است: `sudo backpack`.
@@ -546,4 +600,4 @@ FEC؛ و zero-copy (فقط روی tcp ساده).
 
 ---
 
-*Last verified against Backpack v2.0.0.*
+*Last verified against Backpack v2.1.0.*

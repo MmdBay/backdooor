@@ -122,6 +122,32 @@ func NoiseServerConn(raw net.Conn, token string, timeout time.Duration) (net.Con
 }
 
 func noiseHandshake(raw net.Conn, token string, initiator bool, timeout time.Duration) (net.Conn, error) {
+	return noiseHandshakeWith(raw, token, initiator, timeout, noiseOpts{prologue: noisePrologue})
+}
+
+// noiseOpts are what the handshake's variants (stealth, stealth+) differ in.
+type noiseOpts struct {
+	prologue string
+	// hsPad adds random filler to both handshake messages, so their lengths
+	// are not fixed. Both ends must agree: the payload's first byte is the
+	// version either way, and the filler is ignored.
+	hsPad bool
+}
+
+// noiseHandshakePad is the most filler a handshake message gets with hsPad.
+const noiseHandshakePad = 320
+
+// handshakePayload is a handshake message's payload: the version, and with
+// hsPad some filler.
+func (o noiseOpts) handshakePayload() []byte {
+	p := []byte{noiseVersion}
+	if o.hsPad {
+		p = append(p, make([]byte, rand.IntN(noiseHandshakePad+1))...)
+	}
+	return p
+}
+
+func noiseHandshakeWith(raw net.Conn, token string, initiator bool, timeout time.Duration, o noiseOpts) (net.Conn, error) {
 	psk, err := noisePSK(token)
 	if err != nil {
 		return nil, err
@@ -130,7 +156,7 @@ func noiseHandshake(raw net.Conn, token string, initiator bool, timeout time.Dur
 		CipherSuite:           noiseSuite,
 		Pattern:               noise.HandshakeNN,
 		Initiator:             initiator,
-		Prologue:              []byte(noisePrologue),
+		Prologue:              []byte(o.prologue),
 		PresharedKey:          psk,
 		PresharedKeyPlacement: 0,
 	})
@@ -153,7 +179,7 @@ func noiseHandshake(raw net.Conn, token string, initiator bool, timeout time.Dur
 
 	if initiator {
 		// -> e
-		msg, _, _, err := hs.WriteMessage(nil, []byte{noiseVersion})
+		msg, _, _, err := hs.WriteMessage(nil, o.handshakePayload())
 		if err != nil {
 			return nil, fmt.Errorf("noise: build first message: %w", err)
 		}
@@ -189,7 +215,7 @@ func noiseHandshake(raw net.Conn, token string, initiator bool, timeout time.Dur
 		// as it always did.
 		var reply []byte
 		if peerVersion > 0 {
-			reply = []byte{noiseVersion}
+			reply = o.handshakePayload()
 		}
 		// <- e, ee
 		msg, cs0, cs1, err := hs.WriteMessage(nil, reply)
@@ -214,6 +240,9 @@ func noiseHandshake(raw net.Conn, token string, initiator bool, timeout time.Dur
 
 	return &noiseConn{Conn: raw, send: sendCS, recv: recvCS, pad: pad}, nil
 }
+
+// randPad draws one record's filler length.
+func randPad() int { return rand.IntN(noiseMaxPad + 1) }
 
 // versionFromPayload reads the version a peer advertised. An empty payload is
 // a peer that predates the negotiation, which is version 0.
@@ -253,16 +282,21 @@ type noiseConn struct {
 	readMu  sync.Mutex
 	recv    *noise.CipherState
 	readBuf []byte // decrypted plaintext not yet handed to the caller
-	// inBuf is the record as it comes off the wire, read and then decrypted in
+	// in holds the record as it comes off the wire, read and then decrypted in
 	// place. The read side had the write side's problem in reverse: a fresh
 	// buffer for every frame and another for the cipher's output. readBuf
-	// always points into inBuf, and the next record is only read once readBuf
-	// is empty, so reusing it never overwrites plaintext still owed to a caller.
-	inBuf []byte
+	// always points into that buffer, and the next record is only read once
+	// readBuf is empty, so reusing it never overwrites plaintext still owed to
+	// a caller.
+	in noiseFrameReader
 }
 
 // Write encrypts p and sends it as one or more Noise records. It honours
 // net.Conn semantics: on success every byte of p has been written.
+// NetConn is the connection under the record layer, as tls.Conn names it: for
+// socket options, never for reading or writing.
+func (c *noiseConn) NetConn() net.Conn { return c.Conn }
+
 func (c *noiseConn) Write(p []byte) (int, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
@@ -309,7 +343,7 @@ func (c *noiseConn) plaintext(chunk []byte) []byte {
 		return chunk
 	}
 
-	padLen := rand.IntN(noiseMaxPad + 1)
+	padLen := randPad()
 	need := 1 + len(chunk) + padLen
 	if cap(c.padBuf) < need {
 		c.padBuf = make([]byte, need)
@@ -354,11 +388,10 @@ func (c *noiseConn) Read(p []byte) (int, error) {
 	// carry no payload at all, and returning (0, nil) from Read is the kind of
 	// answer callers are entitled not to expect.
 	for len(c.readBuf) == 0 {
-		frame, err := readNoiseFrameInto(c.Conn, c.inBuf)
+		frame, err := c.in.read(c.Conn)
 		if err != nil {
 			return 0, err
 		}
-		c.inBuf = frame
 		plain, err := c.recv.Decrypt(frame[:0], nil, frame)
 		if err != nil {
 			// A record that does not authenticate is not a short read to paper

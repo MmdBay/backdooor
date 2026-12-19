@@ -31,6 +31,9 @@ func tcpPing(host, port string) int {
 type peerConn struct {
 	IP  string
 	RTT int
+	// RTTVar is the kernel's own estimate of how much that RTT varies (ms), or
+	// -1: the jitter of a socket that is carrying the tunnel.
+	RTTVar float64
 }
 
 // peerConn's are read with `ss -tin`: the `-i` flag adds a second, indented
@@ -118,6 +121,7 @@ func parsePeers(out string, want map[string]bool) map[string][]peerConn {
 			// Info line for the current connection — extract rtt:X/Y.
 			if cur != nil {
 				cur.RTT = parseRTT(line)
+				cur.RTTVar = parseRTTVar(line)
 			}
 			continue
 		}
@@ -136,10 +140,36 @@ func parsePeers(out string, want map[string]bool) map[string][]peerConn {
 		if ph == "" || ph == "127.0.0.1" || ph == "::1" {
 			continue
 		}
-		cur, curPort = &peerConn{IP: ph, RTT: -1}, lp
+		cur, curPort = &peerConn{IP: ph, RTT: -1, RTTVar: -1}, lp
 	}
 	flush()
 	return byPort
+}
+
+// parseRTTVar extracts the RTT variation (ms) from `rtt:12.3/4.5`, -1 if absent.
+func parseRTTVar(line string) float64 {
+	idx := strings.Index(line, "rtt:")
+	if idx < 0 {
+		return -1
+	}
+	rest := line[idx+4:]
+	slash := strings.Index(rest, "/")
+	if slash < 0 {
+		return -1
+	}
+	var num strings.Builder
+	for _, c := range rest[slash+1:] {
+		if (c >= '0' && c <= '9') || c == '.' {
+			num.WriteRune(c)
+		} else {
+			break
+		}
+	}
+	f, err := strconv.ParseFloat(num.String(), 64)
+	if err != nil {
+		return -1
+	}
+	return f
 }
 
 // parseRTT extracts the smoothed RTT (in ms) from an `ss -i` info line.
@@ -242,7 +272,70 @@ type probeEntry struct {
 	val  int
 	at   time.Time
 	busy bool
+	hist []int // the last qualityWindow answers; -1 is one that failed
 }
+
+// qualityWindow is how many probe answers jitter and loss are read from, and
+// qualityMin how many it takes before they are shown: two failures out of
+// three is not a loss rate.
+const (
+	qualityWindow = 30
+	qualityMin    = 6
+)
+
+// note adds an answer to the history. The caller holds probeMu.
+func (e *probeEntry) note(v int) {
+	e.hist = append(e.hist, v)
+	if len(e.hist) > qualityWindow {
+		e.hist = e.hist[len(e.hist)-qualityWindow:]
+	}
+}
+
+// qualityOf reads jitter and loss from a run of probe answers (-1 = failed).
+// Jitter is the mean change between consecutive answers that came back, the
+// way RFC 3550 reads it; loss is the share that did not come back. Either is
+// ok=false until there are enough answers to mean something.
+func qualityOf(hist []int) (jitterMs, lossPct float64, ok bool) {
+	if len(hist) < qualityMin {
+		return 0, 0, false
+	}
+	failed, prev, steps := 0, -1, 0
+	var sum float64
+	for _, v := range hist {
+		if v < 0 {
+			failed++
+			prev = -1
+			continue
+		}
+		if prev >= 0 {
+			d := v - prev
+			if d < 0 {
+				d = -d
+			}
+			sum += float64(d)
+			steps++
+		}
+		prev = v
+	}
+	if steps > 0 {
+		jitterMs = sum / float64(steps)
+	}
+	return jitterMs, 100 * float64(failed) / float64(len(hist)), true
+}
+
+// probeQuality is the jitter and loss measured by the probes under key.
+func probeQuality(key string) (jitterMs, lossPct float64, ok bool) {
+	probeMu.Lock()
+	defer probeMu.Unlock()
+	e := probes[key]
+	if e == nil {
+		return 0, 0, false
+	}
+	return qualityOf(e.hist)
+}
+
+func tcpProbeKey(host, port string) string { return "tcp\x00" + host + "\x00" + port }
+func icmpProbeKey(ip string) string        { return "icmp\x00" + ip }
 
 var (
 	probeMu sync.Mutex
@@ -258,7 +351,9 @@ func cachedProbe(key string, fn func() int) int {
 		probeMu.Unlock()
 		v := fn()
 		probeMu.Lock()
-		probes[key] = &probeEntry{val: v, at: time.Now()}
+		ne := &probeEntry{val: v, at: time.Now()}
+		ne.note(v)
+		probes[key] = ne
 		probeMu.Unlock()
 		return v
 	}
@@ -269,6 +364,7 @@ func cachedProbe(key string, fn func() int) int {
 			nv := fn()
 			probeMu.Lock()
 			e.val, e.at, e.busy = nv, time.Now(), false
+			e.note(nv)
 			probeMu.Unlock()
 		}()
 	}
@@ -277,11 +373,11 @@ func cachedProbe(key string, fn func() int) int {
 }
 
 func tcpPingCached(host, port string) int {
-	return cachedProbe("tcp\x00"+host+"\x00"+port, func() int { return tcpPing(host, port) })
+	return cachedProbe(tcpProbeKey(host, port), func() int { return tcpPing(host, port) })
 }
 
 func icmpPingCached(ip string) int {
-	return cachedProbe("icmp\x00"+ip, func() int { return icmpPing(ip) })
+	return cachedProbe(icmpProbeKey(ip), func() int { return icmpPing(ip) })
 }
 
 // resolveIPCached is resolveIP for the poll: a name's address is kept for a
@@ -328,3 +424,54 @@ var (
 	resolveMu sync.Mutex
 	resolved  = map[string]*resolvedEntry{}
 )
+
+// dialedRTT is the kernel's round trip on a connection this server already
+// holds to host:port, in milliseconds, or -1 when it holds none. An HTTPS
+// carrier's helper keeps such connections to the Iran server open: reading
+// their RTT measures the tunnel without opening a probe connection to its
+// TLS port, which the Iran side logs as a failed handshake, a path may treat
+// more harshly than the tunnel's own traffic, and which failed now and then
+// and showed a working tunnel as offline.
+func dialedRTT(host, port string) int {
+	key := "dst|" + host + ":" + port
+	dialedCache.mu.Lock()
+	defer dialedCache.mu.Unlock()
+	if c, ok := dialedCache.byKey[key]; ok && time.Since(c.at) < peerCacheTTL {
+		return c.rtt
+	}
+	rtt := -1
+	out, err := exec.Command("ss", "-Htin", "state", "established", "dst", net.JoinHostPort(host, port)).Output()
+	if err == nil {
+		rtt = bestRTT(string(out))
+	}
+	if dialedCache.byKey == nil {
+		dialedCache.byKey = map[string]dialedEntry{}
+	}
+	dialedCache.byKey[key] = dialedEntry{at: time.Now(), rtt: rtt}
+	return rtt
+}
+
+type dialedEntry struct {
+	at  time.Time
+	rtt int
+}
+
+var dialedCache struct {
+	mu    sync.Mutex
+	byKey map[string]dialedEntry
+}
+
+// bestRTT is the lowest RTT among the sockets in `ss -Htin` output, -1 for
+// none: the idle ones are the path's, a busy one carries its queue too.
+func bestRTT(out string) int {
+	best := -1
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" || (line[0] != ' ' && line[0] != '\t') {
+			continue
+		}
+		if r := parseRTT(line); r >= 0 && (best < 0 || r < best) {
+			best = r
+		}
+	}
+	return best
+}

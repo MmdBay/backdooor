@@ -9,6 +9,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/backpack/backpack/config"
 	"github.com/backpack/backpack/internal/app"
+	"github.com/backpack/backpack/internal/manage/tunnelspec"
 	"github.com/backpack/backpack/internal/tui"
 	"github.com/backpack/backpack/internal/tunnel/l3"
 )
@@ -73,13 +74,13 @@ func showRemovedDirect(d config.LegacyDirectConfig) {
 // editL3Ports does the same for an [l3] tunnel.
 func editL3Ports(t Tunnel, cfg config.Config) bool {
 	l := cfg.L3
-	iran := !strings.EqualFold(strings.TrimSpace(l.Mode), "listen")
+	iran := l.OnIran()
 	if strings.EqualFold(strings.TrimSpace(l.Carrier), l3.CarrierPck) {
 		return editPck(t, l)
 	}
 
 	tui.Info("Kind         : Direct (Layer 3)")
-	tui.Info("This Server  : " + l3Role(l.Mode))
+	tui.Info("This Server  : " + l3SideOf(l))
 	tui.Info("Carrier      : " + carrierLabel(orDefault(l.Carrier, "udp")))
 	tui.Info("Wrapping     : " + l3EncapLabel(l))
 	tui.Info("Address      : " + l.Addr)
@@ -92,7 +93,7 @@ func editL3Ports(t Tunnel, cfg config.Config) bool {
 	tui.Info("Tuning       : " + presetLabel(l.Preset) + ", " + orDefault(l.Qdisc, "fq_codel"))
 	if len(l.Ports) > 0 {
 		tui.Info("Ports        : " + strings.Join(l.Ports, ", "))
-		tui.Info("UDP          : " + onOff(l.AcceptUDP))
+		tui.Info("Carries      : " + portProtocolLabel(l3PortProtocol(l)))
 	}
 	fmt.Println()
 	// A tunnel on a carrier v2.0.0 took out cannot start, and every other edit
@@ -135,7 +136,7 @@ func editL3Ports(t Tunnel, cfg config.Config) bool {
 	if iran {
 		options = append([]tui.Option{
 			{Title: "Forwarded Ports", Desc: ""},
-			{Title: "UDP Forwarding", Desc: "now " + onOff(l.AcceptUDP)},
+			{Title: "Forwarded Ports Carry", Desc: "now " + portProtocolLabel(l3PortProtocol(l))},
 		}, options...)
 	}
 	// Where the other machine is, when this side has to be told: the Iran side
@@ -161,6 +162,16 @@ func editL3Ports(t Tunnel, cfg config.Config) bool {
 			Desc: "now " + orDefault(l.SpoofPeerIP, "not set")})
 	}
 
+	// This server's own address as the setup link names it, on the end that
+	// dials: asked on its own so the link can be handed out again unchanged
+	// except for it. Outside l3EditAction's range like the peer address.
+	iranAt := -1
+	if iran && !strings.EqualFold(strings.TrimSpace(l.Carrier), l3.CarrierMasque) {
+		iranAt = len(options)
+		options = append(options, tui.Option{Title: "Iran Address (Setup Link)",
+			Desc: "now " + orDefault(LinkDial(t.Name), "this server's public address")})
+	}
+
 	// The carrier, last of all and outside l3EditAction's range like the peer
 	// address above it. It has to match the other machine, so it was left
 	// out of this screen while every carrier still ran; a tunnel on one of the
@@ -180,6 +191,10 @@ func editL3Ports(t Tunnel, cfg config.Config) bool {
 		if spec, ok := askNewL3Carrier(t, l); ok {
 			applyEdit(t, spec.Render())
 		}
+		return true
+	}
+	if chosen >= 0 && chosen == iranAt {
+		changeLinkAddress(t.Name, true)
 		return true
 	}
 	if chosen >= 0 && chosen == peer {
@@ -229,8 +244,10 @@ func editL3Ports(t Tunnel, cfg config.Config) bool {
 		}
 		saveL3(t, l)
 	case 1:
-		l.AcceptUDP = tui.Confirm("Carry UDP As Well As TCP", l.AcceptUDP)
-		saveL3(t, l)
+		if proto, ok := askPortProtocol(allPortProtocols, l3PortProtocol(l)); ok {
+			setL3PortProtocol(&l, proto)
+			saveL3(t, l)
+		}
 	case 2:
 		fmt.Println()
 		label := "Tunnel MTU (Lower It If Downloads Stall)"
@@ -384,6 +401,14 @@ func applyEdit(t Tunnel, body string) {
 			if merged, err := carryOver(body, string(raw), md); err == nil {
 				body = merged
 			}
+		}
+	}
+	// What is about to change, before it does.
+	if raw, err := os.ReadFile(app.ConfigPath(t.Name)); err == nil {
+		if err := tunnelspec.Reviewed(raw, []byte(body)); err != nil {
+			tui.Warn(err.Error())
+			tui.PressEnter()
+			return
 		}
 	}
 	var check config.Config

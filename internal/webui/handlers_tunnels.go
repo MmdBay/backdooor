@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/backpack/backpack/internal/manage"
+	"github.com/backpack/backpack/internal/manage/tunnelspec"
 	"github.com/backpack/backpack/internal/node"
 )
 
@@ -48,6 +49,13 @@ func (s *server) handleTunnelOptions(w http.ResponseWriter, r *http.Request) {
 		"spoofProfiles": manage.SpoofProfiles(),
 		"pckFlags":      manage.PckFlagCycles(),
 		"interfaces":    manage.RoutableInterfaces(),
+		// The stream transports' encryption: every mode, and which
+		// transport carries which.
+		"encryptionChoices": manage.EncryptionChoices(),
+		"encryption":        manage.EncryptionByTransport(),
+		// Speed: every mode, and the transports that carry stripe.
+		"speedChoices": manage.SpeedChoices(),
+		"speed":        manage.StripeTransports(),
 	})
 }
 
@@ -104,7 +112,7 @@ func (s *server) handleTunnelSettings(w http.ResponseWriter, r *http.Request) {
 	// A direct tunnel keeps its settings in its own table, and TunnelSettingsOf
 	// reads [server] and [client] — so sending one there came back as "not a
 	// client tunnel" and the Edit button did nothing at all.
-	if t, ok := manage.Find(name); ok && manage.IsDirectKind(t) {
+	if t, ok := manage.Find(name); ok && (manage.IsDirectKind(t) || manage.IsNativeKind(t)) {
 		set, err := manage.DirectSettingsOf(name)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
@@ -132,6 +140,11 @@ type tunnelEditRequest struct {
 	// keys and a merged struct would let a reverse form silently set a
 	// layer-3-only value.
 	Direct manage.DirectEdit `json:"direct"`
+
+	// Review asks what the edit would change instead of making it. Nothing is
+	// written and nothing restarts; the answer is the list the menu's Review
+	// Changes shows, credentials hidden.
+	Review bool `json:"review"`
 }
 
 // handleTunnelEdit applies the Edit form. Every change lands in one write and
@@ -151,7 +164,27 @@ func (s *server) handleTunnelEdit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing name", http.StatusBadRequest)
 		return
 	}
-	if t, ok := manage.Find(req.Name); ok && manage.IsDirectKind(t) {
+	if req.Review {
+		var (
+			changes []tunnelspec.Change
+			err     error
+		)
+		if t, ok := manage.Find(req.Name); ok && (manage.IsDirectKind(t) || manage.IsNativeKind(t)) {
+			changes, err = manage.ReviewDirectEdit(req.Name, req.Direct)
+		} else {
+			changes, err = manage.ReviewTunnelEdit(req.Name, req.TunnelEdit)
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if changes == nil {
+			changes = []tunnelspec.Change{}
+		}
+		writeJSON(w, map[string]any{"changes": changes})
+		return
+	}
+	if t, ok := manage.Find(req.Name); ok && (manage.IsDirectKind(t) || manage.IsNativeKind(t)) {
 		if err := manage.EditDirectSettings(req.Name, req.Direct); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -367,7 +400,9 @@ func (s *server) handleTunnelAction(w http.ResponseWriter, r *http.Request) {
 // drift into offering different things.
 func (s *server) handleDirectOptions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{
-		"carriers": manage.PanelDirectCarriers(),
+		// AmneziaWG and the kernel tunnels sit in the same grid: they are
+		// direct tunnels too, with their own fields.
+		"carriers": append(manage.PanelDirectCarriers(), manage.NativeCarriers()...),
 		"presets":  manage.DirectPresets(),
 		// The forged-source carrier's packet profiles, so the form offers the
 		// same list the CLI does rather than a copy that drifts.

@@ -20,6 +20,7 @@ import (
 
 	"github.com/backpack/backpack/config"
 	"github.com/backpack/backpack/internal/app"
+	"github.com/backpack/backpack/internal/tui"
 	"github.com/backpack/backpack/internal/tunnel/l3"
 )
 
@@ -87,16 +88,20 @@ type ShareLink struct {
 	Preset    string `json:"pr,omitempty"`
 	Ports     string `json:"po,omitempty"` // forwarded ports, as the Iran side has them
 	AcceptUDP bool   `json:"u,omitempty"`
-	MSS       int    `json:"m,omitempty"`
-	MTU       int    `json:"mt,omitempty"`
+	// UDPOnly: the ports carry UDP alone (AcceptUDP is set too, so an older
+	// reader gets UDP and TCP rather than nothing).
+	UDPOnly bool `json:"uo,omitempty"`
+	MSS     int  `json:"m,omitempty"`
+	MTU     int  `json:"mt,omitempty"`
 
 	// The layer-3 pair of addresses, as the producer sees them. The receiver
 	// swaps them, which is the whole of the inversion at this layer.
 	LocalIP string `json:"li,omitempty"`
 	PeerIP  string `json:"pi,omitempty"`
 
-	FECData   int `json:"fd,omitempty"`
-	FECParity int `json:"fp,omitempty"`
+	FECData   int  `json:"fd,omitempty"`
+	FECParity int  `json:"fp,omitempty"`
+	FECAuth   bool `json:"fa,omitempty"`
 	// RetiredPaths is "pa", the udp carrier's socket count, which went with
 	// the carrier in v2.0.0. Nothing writes or reads it. It stays because a
 	// format 2 link numbers its fields by position (shareFieldIDs) and a
@@ -112,6 +117,17 @@ type ShareLink struct {
 	GREKey  uint32 `json:"gk,omitempty"`
 	L3MSS   int    `json:"lm,omitempty"`
 	AutoMTU *bool  `json:"am,omitempty"`
+
+	// The MASQUE carrier's paired half: the private loopback target both ends
+	// must share, and the name the kharej verifies the certificate against. The
+	// certificate and key stay on the Iran server and are never in a link.
+	MasqueTarget string `json:"mq,omitempty"`
+	MasqueName   string `json:"mqn,omitempty"`
+
+	// KharejAddr is the kharej server's own address, as the Iran side was told
+	// it at setup. A kharej with more than one address leaves by this one, and
+	// both servers' addresses travel in the one link.
+	KharejAddr string `json:"ka,omitempty"`
 
 	// The forged-source carrier's paired half. SrcIPs is what the PRODUCER
 	// forges — the receiver turns it into what it expects from its peer, which
@@ -131,6 +147,20 @@ type ShareLink struct {
 	// zero on both meaning off.
 	SimpleAuth bool `json:"sa,omitempty"`
 	MuxVer     int  `json:"mv,omitempty"`
+	// Enc, Splash and ShadowSNI are the stream transports' encryption
+	// (config.EncryptionConfig): a kharej without the same cannot meet the
+	// server. Empty Enc is none.
+	Enc       string `json:"en,omitempty"`
+	Splash    bool   `json:"spl,omitempty"`
+	ShadowSNI string `json:"ssn,omitempty"`
+	// Covers is Chameleon's list (config.EncryptionConfig.Chameleon), comma
+	// separated: which covers, and the ports of those on one of their own.
+	Covers string `json:"cv,omitempty"`
+	// Speed and Stripes are tcp and tcpmux's speed (config.SpeedConfig):
+	// "stripe" changes the wire, so the kharej must run it too, and Stripes
+	// is how many sockets it opens (0 for the default). Empty Speed is none.
+	Speed   string `json:"spd,omitempty"`
+	Stripes int    `json:"stn,omitempty"`
 
 	// Hosts are the producing side's other addresses — a second IP, a domain,
 	// a CDN edge — each a host alone (the tunnel port is Port) or host:port.
@@ -169,6 +199,11 @@ type ShareLink struct {
 	HelperPublicKey string `json:"hk,omitempty"`
 	HelperShortID   string `json:"hsid,omitempty"`
 	HelperCA        string `json:"hca,omitempty"`
+
+	// The AmneziaWG and kernel engines hand the peer a whole configuration,
+	// as JSON, because their two ends share more than a token.
+	AWGPeer    string `json:"awgp,omitempty"`
+	KernelPeer string `json:"krp,omitempty"`
 
 	// The PCK engine's tuning, direct pck only. The preset above is what sets
 	// them; these are what an operator set over it. Two of them are paired —
@@ -234,6 +269,12 @@ func DecodeShareLink(s string) (out ShareLink, err error) {
 	defer func() {
 		if err != nil {
 			out = ShareLink{}
+		}
+	}()
+	// A link made before Vision was renamed names it "reality".
+	defer func() {
+		if err == nil {
+			out.Tr = config.XrayMode(out.Tr)
 		}
 	}()
 	s = strings.TrimSpace(s)
@@ -306,7 +347,7 @@ func checkShareLink(out ShareLink) error {
 		return fmt.Errorf("the setup link is missing the token or the transport — it was not made by this version")
 	}
 	switch out.Kind {
-	case "reverse", "direct":
+	case "reverse", "direct", "awg", "kernel":
 	default:
 		return fmt.Errorf("the setup link does not say what kind of tunnel it is")
 	}
@@ -334,18 +375,25 @@ type PeerForm struct {
 	Side string `json:"side"` // the side this form is for
 	Name string `json:"name,omitempty"`
 
-	Transport  string `json:"transport,omitempty"`  // reverse
-	Carrier    string `json:"carrier,omitempty"`    // direct
-	SNIDomain  string `json:"sniDomain,omitempty"`  // direct, sni carrier only
-	Encap      string `json:"encap,omitempty"`      // direct
-	ServerAddr string `json:"serverAddr,omitempty"` // the address this side dials
-	TunnelPort string `json:"tunnelPort,omitempty"`
-	Token      string `json:"token,omitempty"`
-	Ports      string `json:"ports,omitempty"`
-	AcceptUDP  bool   `json:"acceptUdp,omitempty"`
-	Preset     string `json:"preset,omitempty"`
-	MSS        int    `json:"mss,omitempty"`
-	MTU        int    `json:"mtu,omitempty"`
+	Transport string `json:"transport,omitempty"` // reverse
+	Carrier   string `json:"carrier,omitempty"`   // direct
+	SNIDomain string `json:"sniDomain,omitempty"` // direct, sni carrier only
+	// MasqueTarget and MasqueServerName are the MASQUE carrier's paired
+	// settings; the certificate and key are Iran's own and are not in a link.
+	MasqueTarget     string `json:"masqueTarget,omitempty"`
+	MasqueServerName string `json:"masqueServerName,omitempty"`
+	Encap            string `json:"encap,omitempty"`      // direct
+	ServerAddr       string `json:"serverAddr,omitempty"` // the address this side dials
+	TunnelPort       string `json:"tunnelPort,omitempty"`
+	Token            string `json:"token,omitempty"`
+	Ports            string `json:"ports,omitempty"`
+	AcceptUDP        bool   `json:"acceptUdp,omitempty"`
+	// PortProtocol is what the forwarded ports carry when the link names it:
+	// "udp" for UDP alone; empty leaves AcceptUDP to decide.
+	PortProtocol string `json:"portProtocol,omitempty"`
+	Preset       string `json:"preset,omitempty"`
+	MSS          int    `json:"mss,omitempty"`
+	MTU          int    `json:"mtu,omitempty"`
 
 	LocalIP string `json:"localIp,omitempty"`
 	PeerIP  string `json:"peerIp,omitempty"`
@@ -354,8 +402,9 @@ type PeerForm struct {
 	// The exact error-correction pair. FEC above says only whether it is on,
 	// and a far end given "on" took the recommended pair — not the one the
 	// producer had chosen, and two different pairs cannot decode each other.
-	FECData   int `json:"fecData,omitempty"`
-	FECParity int `json:"fecParity,omitempty"`
+	FECData   int  `json:"fecData,omitempty"`
+	FECParity int  `json:"fecParity,omitempty"`
+	FECAuth   bool `json:"fecAuth,omitempty"`
 
 	// The PCK engine's tuning; see ShareLink.
 	PckConns     int    `json:"pckConns,omitempty"`
@@ -377,6 +426,14 @@ type PeerForm struct {
 	// Both must match the server's.
 	SimpleAuth bool `json:"simpleAuth,omitempty"`
 	MuxVersion int  `json:"muxVersion,omitempty"`
+	// The encryption the link names; see ShareLink.Enc.
+	Encryption string `json:"encryption,omitempty"`
+	Splash     bool   `json:"splash,omitempty"`
+	ShadowSNI  string `json:"shadowSni,omitempty"`
+	Covers     string `json:"covers,omitempty"`
+	// The speed the link names; see ShareLink.Speed.
+	Speed       string `json:"speed,omitempty"`
+	StripeConns int    `json:"stripeConns,omitempty"`
 
 	// Paired names the form fields that came from the link. Changing one of
 	// them breaks the tunnel unless the other end is changed to match, which is
@@ -394,11 +451,14 @@ type PeerForm struct {
 // and so needs the link's Host.
 func (l ShareLink) PeerNeedsAddress() bool {
 	side := l.PeerSide()
-	return (l.Kind == "reverse" && side == "kharej") || (l.Kind == "direct" && side == "iran")
+	return ((l.Kind == "reverse" || l.Kind == "awg") && side == "kharej") || (l.Kind == "direct" && side == "iran")
 }
 
 // NeedsServerAddr reports whether the side this form builds dials the other.
 func (f PeerForm) NeedsServerAddr() bool {
+	if f.Kind == "direct" && f.Carrier == l3.CarrierMasque {
+		return f.Side == "kharej" // MASQUE's Iran end listens; the kharej dials
+	}
 	return (f.Kind == "reverse" && f.Side == "kharej") || (f.Kind == "direct" && f.Side == "iran")
 }
 
@@ -423,6 +483,7 @@ func MirrorForPeer(l ShareLink) PeerForm {
 		FEC:        l.FECData > 0 && l.FECParity > 0,
 		FECData:    l.FECData,
 		FECParity:  l.FECParity,
+		FECAuth:    l.FECAuth,
 		Stealth:    l.Stealth,
 		GREKey:     l.GREKey,
 		MSSClamp:   l.L3MSS,
@@ -457,6 +518,23 @@ func MirrorForPeer(l ShareLink) PeerForm {
 		if l.MuxVer > 0 {
 			paired = append(paired, "muxVersion")
 		}
+		f.Encryption, f.Splash, f.ShadowSNI, f.Covers = l.Enc, l.Splash, l.ShadowSNI, l.Covers
+		if l.Covers != "" {
+			paired = append(paired, "covers")
+		}
+		if l.Enc != "" {
+			paired = append(paired, "encryption")
+		}
+		if l.Splash {
+			paired = append(paired, "splash")
+		}
+		if l.ShadowSNI != "" {
+			paired = append(paired, "shadowSni")
+		}
+		f.Speed, f.StripeConns = l.Speed, l.Stripes
+		if l.Speed != "" {
+			paired = append(paired, "speed")
+		}
 		// The kharej side dials Iran; the ports it forwards are Iran's business
 		// and it is not asked for them.
 		if f.Side == "kharej" {
@@ -465,6 +543,9 @@ func MirrorForPeer(l ShareLink) PeerForm {
 		} else {
 			f.Ports = l.Ports
 			f.AcceptUDP = l.AcceptUDP
+			if l.UDPOnly {
+				f.PortProtocol = config.PortsUDP
+			}
 		}
 	} else {
 		f.Carrier = l.Tr
@@ -474,6 +555,15 @@ func MirrorForPeer(l ShareLink) PeerForm {
 		}
 		f.Encap = l.Encap
 		paired = append(paired, "carrier")
+		if l.Tr == l3.CarrierMasque {
+			f.MasqueTarget, f.MasqueServerName = l.MasqueTarget, l.MasqueName
+			paired = append(paired, "masqueTarget")
+			// The kharej is the end that dials, so it is the one told where.
+			if f.Side == "kharej" && l.Host != "" {
+				f.ServerAddr = l.Host
+				paired = append(paired, "serverAddr")
+			}
+		}
 		if l.Encap != "" {
 			paired = append(paired, "encap")
 		}
@@ -508,6 +598,9 @@ func MirrorForPeer(l ShareLink) PeerForm {
 			paired = append(paired, "serverAddr")
 			f.Ports = l.Ports
 			f.AcceptUDP = l.AcceptUDP
+			if l.UDPOnly {
+				f.PortProtocol = config.PortsUDP
+			}
 		}
 	}
 
@@ -632,7 +725,7 @@ func ShareLinkFor(name, host string) (string, error) {
 	if dial := LinkDial(name); dial != "" {
 		host = dial // the address recorded for the kharej to dial wins
 	}
-	return shareLinkWith(name, host, cfg, linkExtras{hosts: LinkHosts(name), edge: LinkEdge(name),
+	return shareLinkWith(name, host, cfg, linkExtras{hosts: LinkHosts(name), edge: LinkEdge(name), peer: LinkPeer(name),
 		restartHours: hours, restartMinute: minute})
 }
 
@@ -641,13 +734,15 @@ func ShareLinkFor(name, host string) (string, error) {
 type linkExtras struct {
 	hosts                       []string
 	edge                        string
+	peer                        string // the kharej's own address
+	own                         string // this server's address, when typed rather than detected
 	restartHours, restartMinute int
 }
 
 // shareLinkWith is shareLinkOf with the extras added.
 func shareLinkWith(name, host string, cfg config.Config, x linkExtras) (string, error) {
 	raw, err := shareLinkOf(name, host, cfg)
-	if err != nil || (len(x.hosts) == 0 && x.edge == "" && x.restartHours <= 0) {
+	if err != nil || (len(x.hosts) == 0 && x.edge == "" && x.peer == "" && x.restartHours <= 0) {
 		return raw, err
 	}
 	l, err := DecodeShareLink(raw)
@@ -655,6 +750,9 @@ func shareLinkWith(name, host string, cfg config.Config, x linkExtras) (string, 
 		return "", err
 	}
 	l.Hosts = x.hosts
+	if x.peer != "" && l.KharejAddr == "" {
+		l.KharejAddr = x.peer
+	}
 	if isWS(l.Tr) {
 		l.Edge = x.edge
 	}
@@ -672,12 +770,18 @@ func shareLinkOf(name, host string, cfg config.Config) (string, error) {
 	}
 	l := ShareLink{Name: name, Host: strings.TrimSpace(host)}
 
+	if cfg.Kernel.Enabled() {
+		return kernelLink(name, cfg.Kernel)
+	}
+	if cfg.AWG.Enabled() {
+		return awgLink(name, strings.TrimSpace(host), cfg.AWG)
+	}
 	switch {
 	case cfg.L3.Enabled():
 		l.Kind = "direct"
 		l.From = "kharej"
-		if !strings.EqualFold(strings.TrimSpace(cfg.L3.Mode), "listen") {
-			l.From = "iran" // the dialling side of a direct tunnel is Iran
+		if cfg.L3.OnIran() {
+			l.From = "iran" // the dialling side of a direct tunnel is Iran; MASQUE's is the listening one
 		}
 		l.Tok = cfg.L3.Token
 		l.Tr = orDefault(cfg.L3.Carrier, "udp")
@@ -688,11 +792,27 @@ func shareLinkOf(name, host string, cfg config.Config) (string, error) {
 			l.Host = greShareHost(l.Host, directSpecFrom(name, cfg.L3))
 		}
 		l.SNI = cfg.L3.SNIDomain
+		if l.Tr == l3.CarrierMasque {
+			// The kharej dials this name, and the certificate is checked against
+			// it, so the link names it rather than whatever address was typed.
+			l.MasqueTarget, l.MasqueName = cfg.L3.TargetAddr(), cfg.L3.ServerName
+			if cfg.L3.ServerName != "" {
+				l.Host = cfg.L3.ServerName
+			}
+		}
 		l.Encap = "gre"
+		// The dialling side is told where the kharej is, so the kharej's own
+		// address is in the link: both servers' addresses travel together.
+		if cfg.L3.OnIran() && l.Tr != l3.CarrierMasque {
+			if h, _, err := net.SplitHostPort(cfg.L3.Addr); err == nil {
+				l.KharejAddr = strings.Trim(h, "[]")
+			}
+		}
 		l.Port = addrPort(cfg.L3.Addr)
 		l.Preset = cfg.L3.Preset
 		l.Ports = strings.Join(cfg.L3.Ports, ", ")
-		l.AcceptUDP = cfg.L3.AcceptUDP
+		l.AcceptUDP = cfg.L3.ForwardsUDP()
+		l.UDPOnly = !cfg.L3.ForwardsTCP()
 		if l.Tr == l3.CarrierPck {
 			// What the PCK engine reads and the other end must be told: the
 			// port and the token above, the preset, and the tuning set over it.
@@ -704,7 +824,7 @@ func shareLinkOf(name, host string, cfg config.Config) (string, error) {
 		}
 		l.MTU = cfg.L3.MTU
 		l.LocalIP, l.PeerIP = cfg.L3.LocalIP, cfg.L3.PeerIP
-		l.FECData, l.FECParity = cfg.L3.FECData, cfg.L3.FECParity
+		l.FECData, l.FECParity, l.FECAuth = cfg.L3.FECData, cfg.L3.FECParity, cfg.L3.FECAuth
 		l.GREKey, l.L3MSS, l.AutoMTU = cfg.L3.GREKey, cfg.L3.MSSClamp, cfg.L3.AutoMTU
 		sc := cfg.L3.SpoofConfig
 		l.Profile, l.Uplink, l.Downlink = sc.SpoofProfile, sc.SpoofUplink, sc.SpoofDownlink
@@ -716,13 +836,19 @@ func shareLinkOf(name, host string, cfg config.Config) (string, error) {
 		l.Kind, l.From = "reverse", "iran" // the reverse server is the Iran side
 		l.Tok = cfg.Server.Token
 		l.Tr = string(cfg.Server.Transport)
+		if name := experimentalOf(l.Tr, cfg.Server.EncryptionMode()); name != "" {
+			l.Tr = name // named as the menus name it; the kharej builds it the same way
+		}
 		l.Port = addrPort(cfg.Server.BindAddr)
 		l.Preset = cfg.Server.Preset
 		l.Ports = strings.Join(cfg.Server.Ports, ", ")
 		l.AcceptUDP = cfg.Server.ForwardsUDP()
+		l.UDPOnly = !cfg.Server.ForwardsTCP()
 		l.MSS = cfg.Server.MSS
 		l.SimpleAuth = cfg.Server.SimpleAuth
 		l.MuxVer = cfg.Server.MuxVersion
+		l.setEncryption(cfg.Server.EncryptionConfig)
+		l.setSpeed(cfg.Server.SpeedConfig)
 		l.PeerAuth = true
 		for _, t := range cfg.Server.FallbackTransports {
 			l.Fallbacks = append(l.Fallbacks, string(t))
@@ -739,6 +865,8 @@ func shareLinkOf(name, host string, cfg config.Config) (string, error) {
 		l.Port = addrPort(cfg.Client.RemoteAddr)
 		l.Preset = cfg.Client.Preset
 		l.MSS = cfg.Client.MSS
+		l.setEncryption(cfg.Client.EncryptionConfig)
+		l.setSpeed(cfg.Client.SpeedConfig)
 
 	default:
 		return "", fmt.Errorf("%q is not a tunnel this version can hand over", name)
@@ -758,14 +886,14 @@ func shareLinkOf(name, host string, cfg config.Config) (string, error) {
 			cert = x.Certificate
 		} else {
 			x := cfg.Server.Xray
-			l.Tr, l.Port = x.Mode, addrPort(x.Listen)
+			l.Tr, l.Port = config.XrayMode(x.Mode), addrPort(x.Listen)
 			l.HelperUUID, l.HelperSNI, l.HelperPath, l.HelperHost = x.UUID, x.ServerName, x.Path, x.Host
 			cert = x.Certificate
-			if x.Mode == "reality" {
+			if x.Vision() {
 				if strings.TrimSpace(x.PrivateKey) == "" {
-					return "", fmt.Errorf("REALITY server has no private key; repair its configuration before exporting a setup link")
+					return "", fmt.Errorf("Vision server has no private key; repair its configuration before exporting a setup link")
 				}
-				_, public, err := managedRealityKey(x.PrivateKey)
+				_, public, err := managedVisionKey(x.PrivateKey)
 				if err != nil {
 					return "", err
 				}
@@ -849,6 +977,15 @@ func prepareManagedLink(s TunnelSpec, link ShareLink) error {
 	outer, _ := strconv.Atoi(link.Port)
 	if link.Kind != "reverse" || link.From != "iran" || !validPort(link.InnerPort) || !validPort(link.Port) || inner == outer || link.AcceptUDP || len(link.Fallbacks) != 0 || len(link.Hosts) != 0 {
 		return fmt.Errorf("invalid managed HTTPS setup link; generate a new link on Iran")
+	}
+	tool, binary := "xray", s.XrayClient.Binary
+	if link.Tr == "naive" {
+		tool, binary = "naive", s.NaiveClient.Binary
+	}
+	if binary == managedHelperPath(tool) {
+		if _, err := ensureHelper(tool, func(line string) { tui.Info(line) }); err != nil {
+			return fmt.Errorf("the %s helper is not installed, and installing it failed: %w", helperName(tool), err)
+		}
 	}
 	if link.HelperCA != "" {
 		if _, err := managedLinkCertificates(link.HelperCA); err != nil {
@@ -945,4 +1082,46 @@ func fieldName(goName string, spoken map[string]string) string {
 		return s
 	}
 	return goName
+}
+
+// setEncryption puts a tunnel's encryption on the link; none leaves it out.
+func (l *ShareLink) setEncryption(e config.EncryptionConfig) {
+	if e.Encrypted() {
+		l.Enc = e.EncryptionMode()
+	}
+	l.Splash = e.Splash
+	if e.EncryptionMode() == config.EncShadow {
+		l.ShadowSNI = e.ShadowSNI
+	}
+	if e.EncryptionMode() == config.EncChameleon {
+		l.Covers = strings.Join(e.Chameleon, ",")
+	}
+}
+
+// setSpeed puts a tunnel's speed on the link; none leaves it out.
+func (l *ShareLink) setSpeed(s config.SpeedConfig) {
+	if s.Stripes() > 0 {
+		l.Speed, l.Stripes = config.SpeedStripe, s.StripeConns
+	}
+}
+
+// speedOf is the link's speed as a config value.
+func (l ShareLink) speedOf() config.SpeedConfig {
+	return config.SpeedConfig{Speed: l.Speed, StripeConns: l.Stripes}
+}
+
+// encryptionOf is the link's encryption as a config value.
+func (l ShareLink) encryptionOf() config.EncryptionConfig {
+	return config.EncryptionConfig{Encryption: l.Enc, Splash: l.Splash, ShadowSNI: l.ShadowSNI, Chameleon: splitCovers(l.Covers)}
+}
+
+// splitCovers is a comma-separated Chameleon list as the config has it.
+func splitCovers(list string) []string {
+	var out []string
+	for _, c := range strings.Split(list, ",") {
+		if c = strings.TrimSpace(c); c != "" {
+			out = append(out, c)
+		}
+	}
+	return out
 }

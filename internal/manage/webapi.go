@@ -6,9 +6,11 @@ import (
 	"math/rand"
 	"net"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/backpack/backpack/config"
 	"github.com/backpack/backpack/internal/app"
 	"github.com/backpack/backpack/internal/optimize"
 )
@@ -115,6 +117,9 @@ type FineTune struct {
 
 	ChannelSize int  `json:"channelSize"` // server
 	AcceptUDP   bool `json:"acceptUDP"`   // server
+	// PortProtocol is what the forwarded ports carry — "tcp", "udp" or
+	// "both" — and wins over AcceptUDP when sent. Server-side.
+	PortProtocol string `json:"portProtocol"`
 
 	ConnectionPool int  `json:"connectionPool"` // client
 	AggressivePool bool `json:"aggressivePool"` // client
@@ -133,6 +138,20 @@ type FineTune struct {
 	KCPParityShards int `json:"kcpParityShards"`
 
 	ZeroCopy bool `json:"zeroCopy"` // plain TCP only
+
+	// Encryption is the stream transports' encryption mode ("none",
+	// "stealth", ...), Splash and ShadowSNI its other two keys. Both ends must
+	// carry the same. See config.EncryptionConfig.
+	Encryption string `json:"encryption"`
+	Splash     bool   `json:"splash"`
+	ShadowSNI  string `json:"shadowSni"`
+	// Covers is Chameleon's list, comma separated (config: chameleon).
+	Covers string `json:"covers"`
+	// Speed is tcp and tcpmux's speed ("none" or "stripe"), StripeConns the
+	// sockets a tunnel connection has under stripe (0 for the default).
+	// Both ends must carry the same speed. See config.SpeedConfig.
+	Speed       string `json:"speed"`
+	StripeConns int    `json:"stripeConns"`
 
 	// sent is the set of keys a form actually posted, when it came from JSON.
 	// See UnmarshalJSON. Nil means built in code, where every field counts.
@@ -248,6 +267,7 @@ func tuneOf(s TunnelSpec) FineTune {
 		MSS:             s.MSS,
 		ChannelSize:     s.ChannelSize,
 		AcceptUDP:       s.AcceptUDP,
+		PortProtocol:    s.PortProtocol(),
 		ConnectionPool:  s.ConnectionPool,
 		AggressivePool:  s.AggressivePool,
 		MuxCon:          s.MuxCon,
@@ -262,6 +282,12 @@ func tuneOf(s TunnelSpec) FineTune {
 		KCPDataShards:   s.KCPDataShards,
 		KCPParityShards: s.KCPParityShards,
 		ZeroCopy:        s.ZeroCopy,
+		Encryption:      s.Encryption.EncryptionMode(),
+		Splash:          s.Encryption.Splash,
+		ShadowSNI:       s.Encryption.ShadowSNI,
+		Covers:          strings.Join(s.Encryption.Chameleon, ", "),
+		Speed:           s.Speed.SpeedMode(),
+		StripeConns:     s.Speed.StripeConns,
 	}
 }
 
@@ -282,9 +308,44 @@ func (f FineTune) apply(s *TunnelSpec) {
 	}
 	if f.has("acceptUDP") {
 		s.AcceptUDP = f.AcceptUDP
+		s.UDPOnly = false
+	}
+	// What the ports carry, among what the transport can forward; anything
+	// else is TCP, as the form shows it.
+	if f.has("portProtocol") && f.PortProtocol != "" {
+		proto := f.PortProtocol
+		if !slices.Contains(s.PortProtocols(), proto) {
+			proto = config.PortsTCP
+		}
+		s.SetPortProtocol(proto)
 	}
 	if f.has("zeroCopy") {
 		s.ZeroCopy = f.ZeroCopy && s.Transport == "tcp"
+	}
+	// The encryption, among what the transport carries; anything else is none.
+	if f.has("shadowSni") {
+		s.Encryption.ShadowSNI = strings.TrimSpace(f.ShadowSNI)
+	}
+	if f.has("splash") {
+		s.Encryption.Splash = f.Splash
+	}
+	if f.has("encryption") {
+		s.SetEncryption(f.Encryption)
+	} else if f.has("splash") {
+		s.SetEncryption(s.Encryption.EncryptionMode())
+	}
+	if f.has("covers") {
+		s.Encryption.Chameleon = splitCovers(f.Covers)
+	}
+	// The speed, where the tunnel carries it; anything else is none.
+	if f.has("stripeConns") {
+		s.Speed.StripeConns = 0
+		if f.StripeConns > 0 {
+			s.Speed.StripeConns = min(max(f.StripeConns, 2), config.StripeMaxConns)
+		}
+	}
+	if f.has("speed") {
+		s.SetSpeed(f.Speed)
 	}
 	// Heartbeat is the one number whose zero is meaningful — it disables the
 	// heartbeat, which the CLI offers in as many words.
@@ -390,9 +451,9 @@ type NewTunnel struct {
 	Conn   *ConnTune     `json:"conn"`
 	Limits *TunnelLimits `json:"limits"`
 
-	// RealityCover is the REALITY cover endpoint (hostname:port). Empty picks
+	// VisionCover is the Vision cover endpoint (hostname:port). Empty picks
 	// the first suggestion that passes a check from this server.
-	RealityCover string `json:"realityCover"`
+	VisionCover string `json:"visionCover"`
 
 	// TLSName is the name XHTTP's TLS presents. It must be a DNS name; empty
 	// takes Host when that is one.
@@ -403,7 +464,11 @@ type NewTunnel struct {
 	// on (a domain behind a CDN, say; empty is the panel's own), the CDN edge
 	// IP a websocket transport dials instead, and this server's other
 	// addresses as its backups.
-	KharejDial    string `json:"kharejDial"`
+	KharejDial string `json:"kharejDial"`
+	// KharejAddr is the kharej server's own address, the second of the two the
+	// form asks for (the Iran address is KharejDial). The link carries it and
+	// the kharej leaves by it when it is one of its own.
+	KharejAddr    string `json:"kharejAddr"`
 	KharejEdge    string `json:"kharejEdge"`
 	KharejBackups string `json:"kharejBackups"`
 
@@ -445,8 +510,18 @@ func CreateTunnel(n NewTunnel) (service string, active bool, err error) {
 
 // kharejLink is what the Add form says about the kharej end, checked.
 type kharejLink struct {
-	dial, edge string
-	backups    []string
+	dial, edge, peer string
+	backups          []string
+}
+
+// cleanAddress is a host typed for one of the two servers: an IP or a domain,
+// no port. "" is allowed and means none.
+func cleanAddress(what, raw string) (string, error) {
+	a := strings.Trim(strings.TrimSpace(raw), "[]")
+	if a != "" && strings.ContainsAny(a, " /") || (strings.Contains(a, ":") && net.ParseIP(a) == nil) {
+		return "", fmt.Errorf("%s is a domain or an IP, without a port: %q", what, raw)
+	}
+	return a, nil
 }
 
 // kharejLinkSettings checks the form's kharej settings. transport is the
@@ -459,6 +534,10 @@ func kharejLinkSettings(n NewTunnel, transport string) (kharejLink, error) {
 	k.dial = strings.Trim(strings.TrimSpace(n.KharejDial), "[]")
 	if k.dial != "" && (strings.ContainsAny(k.dial, " /:") && net.ParseIP(k.dial) == nil) {
 		return k, fmt.Errorf("the address the kharej dials is a domain or an IP, without a port: %q", n.KharejDial)
+	}
+	var err error
+	if k.peer, err = cleanAddress("the kharej server's address", n.KharejAddr); err != nil {
+		return k, err
 	}
 	if edge := strings.TrimSpace(n.KharejEdge); edge != "" {
 		if !isWS(strings.ToLower(strings.TrimSpace(n.Transport))) {
@@ -484,6 +563,9 @@ func (k kharejLink) record(name string) {
 	}
 	if len(k.backups) > 0 {
 		SetLinkHosts(name, k.backups)
+	}
+	if k.peer != "" {
+		SetLinkPeer(name, k.peer)
 	}
 }
 
@@ -546,7 +628,11 @@ func specFromNew(n NewTunnel) (TunnelSpec, error) {
 		return s, fmt.Errorf("role must be server or client")
 	}
 
-	s.Transport = strings.ToLower(strings.TrimSpace(n.Transport))
+	s.Transport = config.XrayMode(strings.ToLower(strings.TrimSpace(n.Transport)))
+	_, experimentalEnc, experimental := experimentalBase(s.Transport)
+	if experimental {
+		_ = switchTransport(&s, s.Transport) // its engine transport and encryption
+	}
 	// The HTTPS transports are plain TCP inside a helper; managedFromPanel
 	// turns the plain tunnel built below into one, once it is complete.
 	managed := managedTransport(s.Transport)
@@ -640,6 +726,9 @@ func specFromNew(n NewTunnel) (TunnelSpec, error) {
 	if n.Tune != nil {
 		n.Tune.apply(&s)
 	}
+	if experimental {
+		s.SetEncryption(experimentalEnc) // the transport is its encryption
+	}
 
 	// A WSS server terminates TLS and cannot start without a certificate. The
 	// wizard offers three ways to get one; the panel takes the one that always
@@ -664,9 +753,9 @@ func specFromNew(n NewTunnel) (TunnelSpec, error) {
 		if host == "" {
 			host = PublicIPv4()
 		}
-		form := managedForm{chosen: strings.ToLower(strings.TrimSpace(n.Transport)), host: host,
-			cover: n.RealityCover, tlsName: n.TLSName}
-		if err := managedFromPanel(&s, form, panelRealityProbe); err != nil {
+		form := managedForm{chosen: config.XrayMode(strings.ToLower(strings.TrimSpace(n.Transport))), host: host,
+			cover: n.VisionCover, tlsName: n.TLSName}
+		if err := managedFromPanel(&s, form, panelVisionProbe); err != nil {
 			return s, err
 		}
 	}
@@ -701,6 +790,13 @@ type TunnelEdit struct {
 	// which is a different instruction from "leave the certificate alone".
 	ACMEDomain *string `json:"acmeDomain"`
 	ACMEEmail  *string `json:"acmeEmail"`
+
+	// The two servers' addresses as the setup link names them, on the Iran side
+	// of a reverse tunnel: the one the kharej dials, and the kharej's own. An
+	// empty string clears one. The kharej side has the same two as its server
+	// address and its source address.
+	IranAddr   *string `json:"iranAddr"`
+	KharejAddr *string `json:"kharejAddr"`
 }
 
 // EditTunnelSettings applies every change in one pass and restarts the tunnel
@@ -710,10 +806,61 @@ type TunnelEdit struct {
 // A failure here reverts to the config the tunnel had before, as every other
 // edit does.
 func EditTunnelSettings(name string, e TunnelEdit) error {
-	s, err := LoadSpec(name)
+	iran, kharej, err := e.linkAddresses()
 	if err != nil {
 		return err
 	}
+	s, err := editedSpec(name, e)
+	if err != nil {
+		return err
+	}
+	if (iran != nil || kharej != nil) && s.Role != "server" {
+		return fmt.Errorf("the two addresses of a setup link are kept on the Iran side; here, the server address and the source address are the same two")
+	}
+	if err := applySpec(s); err != nil {
+		return err
+	}
+	if iran != nil {
+		SetLinkDial(name, *iran, LinkEdge(name))
+	}
+	if kharej != nil {
+		SetLinkPeer(name, *kharej)
+	}
+	return nil
+}
+
+// linkAddresses checks the two addresses of an edit, nil for one not sent.
+func (e TunnelEdit) linkAddresses() (iran, kharej *string, err error) {
+	for _, f := range []struct {
+		what string
+		in   *string
+		out  **string
+	}{{"the Iran address", e.IranAddr, &iran}, {"the kharej address", e.KharejAddr, &kharej}} {
+		if f.in == nil {
+			continue
+		}
+		a, err := cleanAddress(f.what, *f.in)
+		if err != nil {
+			return nil, nil, err
+		}
+		*f.out = &a
+	}
+	return iran, kharej, nil
+}
+
+// editedSpec is the tunnel as the edit would leave it, built without writing
+// anything: the steps of EditTunnelSettings, shared with the review that shows
+// what they would change.
+func editedSpec(name string, e TunnelEdit) (TunnelSpec, error) {
+	s, err := LoadSpec(name)
+	if err != nil {
+		return s, err
+	}
+	return e.applyTo(s)
+}
+
+// applyTo runs the edit's steps on a spec already in hand.
+func (e TunnelEdit) applyTo(s TunnelSpec) (TunnelSpec, error) {
 	// What the form was filled with, so only what the operator changed on it
 	// is applied. See changedFrom.
 	shown := tuneOf(s)
@@ -737,14 +884,14 @@ func EditTunnelSettings(name string, e TunnelEdit) error {
 	} {
 		c, err := step(&s)
 		if err != nil {
-			return err
+			return s, err
 		}
 		changed = changed || c
 	}
 	if !changed {
-		return fmt.Errorf("nothing to change")
+		return s, fmt.Errorf("nothing to change")
 	}
-	return applySpec(s)
+	return s, nil
 }
 
 // Each edit step below applies one part of a TunnelEdit to the spec and
@@ -753,7 +900,7 @@ func EditTunnelSettings(name string, e TunnelEdit) error {
 // editTransport switches the transport and drops what belonged to the old one.
 func (e TunnelEdit) editTransport(s *TunnelSpec) (bool, error) {
 	t := strings.ToLower(strings.TrimSpace(e.Transport))
-	if t == "" || t == s.Transport {
+	if t == "" || t == selectedTransport(*s) {
 		return false, nil
 	}
 	if err := switchTransport(s, t); err != nil {
@@ -996,6 +1143,11 @@ type TunnelSettings struct {
 	// the screen to say why or what to do about it.
 	ACMEDomain string `json:"acmeDomain,omitempty"`
 	ACMEEmail  string `json:"acmeEmail,omitempty"`
+
+	// IranAddr and KharejAddr are the two addresses the setup link carries,
+	// kept on the Iran side (server only); see TunnelEdit.
+	IranAddr   string `json:"iranAddr,omitempty"`
+	KharejAddr string `json:"kharejAddr,omitempty"`
 }
 
 // TunnelSettingsOf reads a tunnel's editable settings from its config.
@@ -1004,10 +1156,14 @@ func TunnelSettingsOf(name string) (TunnelSettings, error) {
 	if err != nil {
 		return TunnelSettings{}, err
 	}
+	transport := s.Transport
+	if name := experimentalOf(s.Transport, s.Encryption.EncryptionMode()); name != "" {
+		transport = name // the form selects the transport the menus name
+	}
 	out := TunnelSettings{
 		Name:          s.Name,
 		Role:          s.Role,
-		Transport:     s.Transport,
+		Transport:     transport,
 		Preset:        s.Preset,
 		PresetName:    presetLabel(s.Preset),
 		Tune:          tuneOf(s),
@@ -1022,6 +1178,7 @@ func TunnelSettingsOf(name string) (TunnelSettings, error) {
 		out.TunnelPort = addrPort(s.BindAddr)
 		out.BindHost = bindHostOf(s.BindAddr)
 		out.Ports = VisiblePorts(s.Ports, s.Token)
+		out.IranAddr, out.KharejAddr = LinkDial(name), LinkPeer(name)
 	} else {
 		out.TunnelPort = addrPort(s.RemoteAddr)
 		out.ServerHost = addrHost(s.RemoteAddr, "")

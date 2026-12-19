@@ -3,8 +3,10 @@ package manage
 import (
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 
+	"github.com/backpack/backpack/config"
 	"github.com/backpack/backpack/internal/utils/network"
 )
 
@@ -173,7 +175,7 @@ func ChangeTransport(name, transport string) error {
 	if err != nil {
 		return err
 	}
-	if s.Transport == transport {
+	if selectedTransport(s) == transport {
 		return fmt.Errorf("this tunnel already uses %s", transport)
 	}
 	if err := switchTransport(&s, transport); err != nil {
@@ -187,10 +189,27 @@ func ChangeTransport(name, transport string) error {
 // decides when the spec is complete enough to save, which is what lets the
 // panel change the transport and the ports in a single restart.
 func switchTransport(s *TunnelSpec, transport string) error {
+	if base, enc, ok := experimentalBase(transport); ok {
+		covers := s.Encryption.Chameleon // a link's, kept across the switch
+		if err := switchTransport(s, base); err != nil {
+			return err
+		}
+		s.SetEncryption(enc)
+		if enc == config.EncChameleon {
+			s.Encryption.Chameleon = covers
+		}
+		return nil
+	}
+	// An Experimental transport's setting stays with it.
+	if experimentalOf("tcpmux", s.Encryption.EncryptionMode()) != "" {
+		s.SetEncryption(config.EncNone)
+	}
 	if !validTransport(transport) {
 		return fmt.Errorf("unknown transport %q", transport)
 	}
 	s.Transport = transport
+	// An encryption the new transport does not carry falls back to none.
+	s.SetEncryption(s.Encryption.EncryptionMode())
 
 	// Mux transports need their SMUX knobs populated; a tunnel created as plain
 	// TCP has them at zero, which the engine would reject or run badly.
@@ -293,21 +312,45 @@ func mssLabel(mss int) string {
 	return fmt.Sprintf("%d bytes", mss)
 }
 
-// SetAcceptUDP turns UDP forwarding on the exposed ports on or off. It is a
-// server-side setting — the forwarded ports live there — and off is the default
-// a plain web or proxy tunnel should keep. See config.ServerConfig.ForwardsUDP.
-func SetAcceptUDP(name string, on bool) error {
+// SetPortProtocol sets what the tunnel's forwarded ports carry: "tcp", "udp"
+// or "both", among what its transport can forward.
+func SetPortProtocol(name, proto string) error {
 	s, err := LoadSpec(name)
 	if err != nil {
 		return err
 	}
 	if s.Role != "server" {
-		return fmt.Errorf("UDP forwarding is a server-side setting — the exposed ports live there")
+		return fmt.Errorf("the forwarded ports are a server-side setting — they live on the Iran server")
 	}
-	if s.AcceptUDP == on {
-		return fmt.Errorf("UDP forwarding is already %s", map[bool]string{true: "on", false: "off"}[on])
+	if !slices.Contains(s.PortProtocols(), proto) {
+		return fmt.Errorf("the %s transport cannot forward %s — it carries %v",
+			s.Transport, portProtocolLabel(proto), s.PortProtocols())
 	}
-	s.AcceptUDP = on
+	if s.PortProtocol() == proto {
+		return fmt.Errorf("the forwarded ports already carry %s", portProtocolLabel(proto))
+	}
+	s.SetPortProtocol(proto)
+	return applySpec(s)
+}
+
+// SetEncryption sets the tunnel's encryption mode, among what its transport
+// carries. Both ends must carry the same; this changes one.
+func SetEncryption(name, mode string) error {
+	s, err := LoadSpec(name)
+	if err != nil {
+		return err
+	}
+	modes := s.EncryptionModes()
+	if modes == nil {
+		return fmt.Errorf("the %s transport takes no encryption", s.Transport)
+	}
+	if !slices.Contains(modes, mode) {
+		return fmt.Errorf("the %s transport carries %v, not %q", s.Transport, modes, mode)
+	}
+	if s.Encryption.EncryptionMode() == mode {
+		return fmt.Errorf("the encryption is already %s", encryptionLabel(mode))
+	}
+	s.SetEncryption(mode)
 	return applySpec(s)
 }
 

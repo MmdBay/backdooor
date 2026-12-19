@@ -85,7 +85,12 @@ func (c *Client) Start() {
 	// keeps traffic on the healthiest one — the multi-exit gaming behaviour.
 	// It overrides spread (it concentrates on one exit on purpose), so it is
 	// checked last and wins when both are set.
-	if c.config.HealthFailover && endpoints.Len() > 1 {
+	healthOK := config.ChainHasTCPControl(c.config.Transport, c.config.FallbackTransports)
+	if c.config.HealthFailover && endpoints.Len() > 1 && !healthOK {
+		c.logger.Warnf("health_failover is ignored on %s: an address that answers ping and serves nothing "+
+			"could not be told from a healthy one. A backup address is still tried when a connection fails.", c.config.Transport)
+	}
+	if c.config.HealthFailover && endpoints.Len() > 1 && healthOK {
 		endpoints.EnableHealthSteering(c.ctx, 5*time.Second, func(m string) { c.logger.Info(m) })
 		c.logger.Infof("automatic health failover enabled across %d endpoints", endpoints.Len())
 	}
@@ -196,6 +201,16 @@ func (c *Client) startTransport(ctx context.Context, tr config.TransportType, en
 	} else {
 		endpoints.SetReachProbe(nil)
 	}
+	if usesPlainEngine(tr, c.config.Naive.Enabled() || c.config.Xray.Enabled()) {
+		return c.startCompat(ctx, tr, endpoints, outbound)
+	}
+	return c.startEngine(ctx, tr, endpoints, outbound)
+}
+
+// startEngine starts tr on Backpack's own engines. For tcp, tcpmux, ws, wss,
+// wsmux and wssmux that is the v2.0.0 engine, kept to reach an Iran server
+// still on v2.0.0 (see compat.go).
+func (c *Client) startEngine(ctx context.Context, tr config.TransportType, endpoints *network.Endpoints, outbound *network.Outbound) runner {
 	switch tr {
 	case config.TCP, config.STEALTH:
 		tcpConfig := &transport.TcpConfig{
@@ -217,7 +232,9 @@ func (c *Client) startTransport(ctx context.Context, tr config.TransportType, en
 			Outbound:       outbound,
 			// Stealth is the TCP transport with a Noise record layer over every
 			// tunnel connection; everything else about it is identical.
-			Stealth:       tr == config.STEALTH,
+			// Under a managed helper, stealth and stealth+ are its encryption.
+			Stealth:       tr == config.STEALTH || c.config.ManagedEncryption() == config.EncStealth,
+			StealthPlus:   c.config.ManagedEncryption() == config.EncStealthPlus,
 			ManagedHelper: c.config.Naive.Enabled() || c.config.Xray.Enabled(),
 			Guard:         c.guard,
 		}
@@ -252,7 +269,6 @@ func (c *Client) startTransport(ctx context.Context, tr config.TransportType, en
 		tcpMuxClient := transport.NewMuxClient(ctx, tcpMuxConfig, c.logger)
 		go tcpMuxClient.Start()
 		return tcpMuxClient
-
 	case config.KCP, config.XDI, config.PCK:
 		kcp := c.config.KCPConfig.WithDefaults()
 		useICMP := tr == config.XDI
@@ -367,7 +383,6 @@ func (c *Client) startTransport(ctx context.Context, tr config.TransportType, en
 		wsMuxClient := transport.NewWSMuxClient(ctx, wsMuxConfig, c.logger)
 		go wsMuxClient.Start()
 		return wsMuxClient
-
 	case config.UDP:
 		udpConfig := &transport.UdpConfig{
 			RemoteAddr:     c.config.RemoteAddr,
@@ -397,9 +412,5 @@ func (c *Client) startTransport(ctx context.Context, tr config.TransportType, en
 // tcpPortTransport reports whether a transport's tunnel port is TCP, so a
 // connection to it says whether it answers.
 func tcpPortTransport(tr config.TransportType) bool {
-	switch tr {
-	case config.TCP, config.TCPMUX, config.WS, config.WSS, config.WSMUX, config.WSSMUX, config.STEALTH:
-		return true
-	}
-	return false
+	return config.HasTCPControl(tr)
 }

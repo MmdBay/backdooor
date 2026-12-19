@@ -55,11 +55,13 @@ type TcpMuxTransport struct {
 }
 
 type TcpMuxConfig struct {
-	BindAddr         string
-	SnifferLog       string
-	Token            string
-	Ports            []string
-	AcceptUDP        bool
+	BindAddr   string
+	SnifferLog string
+	Token      string
+	Ports      []string
+	AcceptUDP  bool
+	// UDPOnly opens no TCP listener on the forwarded ports (port_protocol = "udp").
+	UDPOnly          bool
 	Nodelay          bool
 	Sniffer          bool
 	ChannelSize      int
@@ -81,6 +83,10 @@ type TcpMuxConfig struct {
 	BandwidthMbps int
 	// Guard is the peer handshake's policy and key; see network.PeerGuard.
 	Guard *network.PeerGuard
+	// OnPlainClaim is called when a client claims the control channel with
+	// the plain engine's handshake (SG_Chan) — a kharej that has
+	// been updated past v2.0.0 — so the tunnel can move to that engine.
+	OnPlainClaim func()
 }
 
 // setMuxVersion records the version this run agreed on. A legacy client cannot
@@ -332,6 +338,12 @@ func (s *TcpMuxTransport) admitControlChannel(g *tcpMuxGen, conn net.Conn, ann a
 		muxVersion = network.ResolveMuxVersion(s.config.MuxVersion)
 		ack, nonce, session = authAck(muxVersion), sess.PoolTag(), sess
 	} else {
+		if ann.signal == utils.SG_Chan && s.config.OnPlainClaim != nil {
+			s.logger.Info("the kharej now runs the plain engine: moving this tunnel to it")
+			conn.Close()
+			s.config.OnPlainClaim()
+			return
+		}
 		if refuseLegacyClaim(conn, s.config.Guard, ann.signal == utils.SG_Chan, s.logger) {
 			return
 		}
@@ -458,7 +470,7 @@ func (s *TcpMuxTransport) session(g *tcpMuxGen) muxSession {
 // forwarder is this transport's forwarded ports for one generation.
 func (s *TcpMuxTransport) forwarder(g *tcpMuxGen) portForwarder {
 	return portForwarder{
-		ctx: g.ctx, ports: s.config.Ports, acceptUDP: s.config.AcceptUDP,
+		ctx: g.ctx, ports: s.config.Ports, acceptUDP: s.config.AcceptUDP, udpOnly: s.config.UDPOnly,
 		queue: g.localChannel, limits: s.limits, listeners: &s.listeners, log: s.logger,
 		tune:   nodelayTune(s.config.Nodelay, s.logger),
 		queued: muxRequestForGeneration(g.ctx, &s.counterMutex, &s.streamCounter, &s.sessionCounter, s.config.MuxCon, g.reqNewConnChan, s.logger),

@@ -19,6 +19,10 @@ import (
 // that already has a signed BackPack binary. Fork builds never print curl|bash
 // of unsigned install.sh — install the verified release first, then apply.
 func InstallCommand(link string) string {
+	// The released binary may predate the AmneziaWG and kernel engines.
+	if l, err := DecodeShareLink(link); err == nil && (l.Kind == "awg" || l.Kind == "kernel") {
+		return ""
+	}
 	// The published release may predate managed HTTPS link support. Installing
 	// it here would replace the matching test build and lose the optional helpers.
 	if l, err := DecodeShareLink(link); err == nil && managedTransport(l.Tr) {
@@ -30,6 +34,12 @@ func InstallCommand(link string) string {
 // printLinkBlock prints the two ways to build the kharej from link. menuPath
 // is where the Setup Link answer is in the kharej's menu, for the first.
 func printLinkBlock(link, menuPath string) {
+	if l, err := DecodeShareLink(link); err == nil && (l.Kind == "awg" || l.Kind == "kernel") {
+		tui.Info("Install The Same BackPack Build On Both Machines, Then Apply:")
+		fmt.Println(link)
+		fmt.Println("sudo backpack link apply '" + link + "'")
+		return
+	}
 	command := InstallCommand(link)
 	if command == "" {
 		menuPath = "sudo backpack → Setup Kharej → Reverse → HTTPS → Same Protocol → Setup Link"
@@ -39,7 +49,7 @@ func printLinkBlock(link, menuPath string) {
 	fmt.Println(tui.Color(tui.Bold+tui.White, link))
 	fmt.Println()
 	if command == "" {
-		tui.Info("Install The Same BackPack Build On Kharej With BP_HELPERS=naive,xray, Then Apply:")
+		tui.Info("Install The Same BackPack Build On Kharej, Then Apply:")
 		fmt.Println(tui.Color(tui.Bold+tui.White, "sudo backpack link apply '"+link+"'"))
 	} else {
 		tui.Info("On Kharej (signed BackPack already installed), apply this tunnel as root:")
@@ -98,6 +108,12 @@ func scheduleLabel(hours, minute int) string {
 func applyLinkExtras(name string, x linkExtras) {
 	if len(x.hosts) > 0 {
 		SetLinkHosts(name, x.hosts)
+	}
+	if x.peer != "" {
+		SetLinkPeer(name, x.peer)
+	}
+	if x.own != "" {
+		SetLinkDial(name, x.own, LinkEdge(name))
 	}
 	if x.restartHours > 0 {
 		if err := SetScheduledRestart(name, x.restartHours, x.restartMinute); err != nil {

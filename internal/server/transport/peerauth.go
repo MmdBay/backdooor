@@ -129,6 +129,11 @@ type wsPeerAuth struct {
 	label      string
 	peer       *peerSession
 	log        *logrus.Logger
+	// onPlain is called for a /channel claim made the plain engine's way —
+	// the raw token as the bearer, over ws or wss — so the tunnel can move to
+	// that engine. Not with simple_auth, where a v2.0.0 client sends the raw
+	// token too.
+	onPlain func()
 }
 
 // wsAdmission is what an upgrade request proved.
@@ -142,6 +147,13 @@ type wsAdmission struct {
 
 // admit judges an upgrade request. ok false means the request gets the decoy.
 func (a wsPeerAuth) admit(r *http.Request) (adm wsAdmission, ok bool) {
+	if a.onPlain != nil && !a.simpleAuth && r.URL.Path == "/channel" &&
+		(subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+a.token)) == 1 ||
+			strings.HasPrefix(r.Header.Get("Authorization"), "Bearer bp4.")) {
+		a.log.Info("the kharej now runs the plain engine: moving this tunnel to it")
+		a.onPlain()
+		return adm, false
+	}
 	// wss proves both ends through its TLS session already, and with
 	// simple_auth a trusted proxy in front stands in for this server.
 	if r.TLS != nil || a.simpleAuth || !websocket.IsWebSocketUpgrade(r) {

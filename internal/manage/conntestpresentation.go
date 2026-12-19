@@ -43,29 +43,29 @@ func ctMenuStartup(out io.Writer, s *ConnTestIran) {
 	for _, c := range s.cases {
 		if c.skip == "" && (c.tr == "naive" || c.tr == "xhttp") {
 			row(checkMark(CheckWarn), "HTTPS test", "Temporary ports · private certificates")
-			fmt.Fprintln(out, tui.Color(tui.Gray, "    XHTTP uses a synthetic SNI; Naive connects by IP. These are not real-site/CDN tests."))
+			fmt.Fprintln(out, tui.Color(tui.Gray, "    XHTTP uses a synthetic SNI; Native connects by IP. These are not real-site/CDN tests."))
 			break
 		}
 	}
-	if s.realityTarget != "" {
-		row(checkMark(CheckOK), "REALITY cover", s.realityTarget+" · verified")
+	if s.visionTarget != "" {
+		row(checkMark(CheckOK), "Vision cover", s.visionTarget+" · verified")
 		fmt.Fprintln(out, tui.Color(tui.Gray, "    Cover check passed here; the two-server test starts after Kharej joins."))
-		host, _, _ := net.SplitHostPort(s.realityTarget)
+		host, _, _ := net.SplitHostPort(s.visionTarget)
 		if host == "www.apple.com" {
 			row(checkMark(CheckWarn), "Cover note", "Apple fallback selected")
 			fmt.Fprintln(out, tui.Color(tui.Gray, "    Xray cautions against Apple/iCloud targets for permanent tunnels."))
 		}
-		fmt.Fprintln(out, tui.Color(tui.Gray, "    Test listeners use temporary ports. Prefer port 443 for a permanent REALITY tunnel."))
+		fmt.Fprintln(out, tui.Color(tui.Gray, "    Test listeners use temporary ports. Prefer port 443 for a permanent Vision tunnel."))
 	}
 	coverSkipped := false
 	for _, c := range s.cases {
 		if c.skip != "" && managedTransport(c.tr) {
-			coverSkipped = coverSkipped || c.tr == "reality"
-			row(checkMark(CheckWarn), ctName(c.tr), "Skipped")
+			coverSkipped = coverSkipped || c.tr == "vision"
+			row(checkMark(CheckWarn), ctNameOf(c.kind, c.tr), "Skipped")
 			fmt.Fprintln(out, tui.Color(tui.Gray, "    "+c.skip))
 		}
 	}
-	if s.realityLog != "" && coverSkipped {
-		fmt.Fprintln(out, tui.Color(tui.Gray, "    Probe details while this test is open: "+s.realityLog))
+	if s.visionLog != "" && coverSkipped {
+		fmt.Fprintln(out, tui.Color(tui.Gray, "    Probe details while this test is open: "+s.visionLog))
 	}
 }

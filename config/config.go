@@ -277,9 +277,9 @@ type PckConfig struct {
 // (listens for kharej, exposes forwarded ports). Mutually exclusive with a live
 // [l3] / leftover [direct] in the same file.
 type ServerConfig struct {
-	// Naive optionally wraps the loopback TCP reverse listener in HTTP/2 with a tunnel-owned sing-box helper; experimental and disabled when empty.
+	// Native ([server.naive]) optionally wraps the loopback TCP reverse listener in HTTP/2 with a tunnel-owned sing-box helper; experimental and disabled when empty.
 	Naive NaiveServerConfig `toml:"naive"`
-	// Xray optionally wraps the loopback reverse TCP listener in XHTTP/TLS or RAW/REALITY using a tunnel-owned official helper.
+	// Xray optionally wraps the loopback reverse TCP listener in XHTTP or Vision using a tunnel-owned official helper.
 	Xray XrayServerConfig `toml:"xray"`
 	// BindAddr is the address and port this server listens on for the
 	// control channel — "0.0.0.0:443" for every interface, or one address to pin
@@ -372,7 +372,10 @@ type ServerConfig struct {
 	// NGINX — in front of the tunnel, which holds a different TLS session from
 	// the client so a bound proof can never match. It is off by default because
 	// it hands the token to whoever terminates the TLS; turn it on only when a
-	// trusted proxy is doing so, and set it on both ends.
+	// trusted proxy is doing so, and set it on both ends. On the plain engine
+	// an end without peer_auth sends the token anyway, which such a proxy
+	// passes on; a strict end binds its proof like v2.0.0 and needs this set
+	// behind one, on both ends, though the token is still not sent.
 	SimpleAuth bool `toml:"simple_auth"`
 	// PeerAuth is "required" to refuse a peer on the handshake before v2.0.0
 	// on the plain transports (tcp, tcpmux, ws, wsmux, udp). That handshake
@@ -381,7 +384,10 @@ type ServerConfig struct {
 	// its two servers are upgraded one after the other, until the other end
 	// has once proved itself the new way; from then on the old handshake is
 	// refused anyway (remembered beside this file). Setup Links from v2.0.0
-	// write "required".
+	// write "required". On tcp, tcpmux, ws, wss, wsmux and wssmux, "required"
+	// (or a peer seen to prove itself) makes this end use a handshake where
+	// the token never crosses the wire and every destination is sealed; an end
+	// that is neither keeps the plain engine's wire, which sends the token.
 	PeerAuth string `toml:"peer_auth"`
 	// PeerPinPath is where the engine remembers that the other end has proved
 	// itself; set from the config file's path at start, never from the file.
@@ -403,6 +409,11 @@ type ServerConfig struct {
 	// well. The pointer distinguishes "not set" (off) from an explicit
 	// accept_udp = true, so a config with no line does not forward UDP.
 	AcceptUDP *bool `toml:"accept_udp"`
+	// PortProtocol is what the forwarded ports carry: "tcp", "udp" or "both".
+	// Empty falls back to accept_udp (true = both, otherwise tcp), which is
+	// how every file written before this key reads. See ForwardsUDP and
+	// ForwardsTCP.
+	PortProtocol string `toml:"port_protocol"`
 	// SkipOptz stops the engine applying its own socket and sysctl tuning at
 	// start. For a machine whose tuning is managed elsewhere.
 	SkipOptz bool `toml:"skip_optz"`
@@ -450,6 +461,12 @@ type ServerConfig struct {
 	// Embedded so the pck_* keys sit at the top level too. Only used when
 	// transport = "pck".
 	PckConfig
+	// Embedded so encryption, splash and shadow_sni sit at the top level too.
+	// Used by the stream transports only.
+	EncryptionConfig
+	// Embedded so speed and stripe_conns sit at the top level too. Used by
+	// tcp and tcpmux only.
+	SpeedConfig
 }
 
 // ForwardsUDP reports whether the forwarded ports should carry UDP as well as
@@ -467,15 +484,42 @@ type ServerConfig struct {
 // an Xray inbound — turn it on, and a plain web or proxy tunnel is not made to
 // carry traffic nobody asked it to.
 func (s ServerConfig) ForwardsUDP() bool {
+	switch s.PortProtocol {
+	case PortsUDP, PortsBoth:
+		return true
+	case PortsTCP:
+		return false
+	}
 	return s.AcceptUDP != nil && *s.AcceptUDP
+}
+
+// ForwardsTCP reports whether the forwarded ports listen for TCP: always,
+// unless the tunnel was set up to carry UDP only.
+func (s ServerConfig) ForwardsTCP() bool { return s.PortProtocol != PortsUDP }
+
+// What a tunnel's forwarded ports carry (port_protocol).
+const (
+	PortsTCP  = "tcp"
+	PortsUDP  = "udp"
+	PortsBoth = "both"
+)
+
+// ValidPortProtocol reports whether v is a port_protocol value; empty is
+// valid and means "decided by accept_udp".
+func ValidPortProtocol(v string) bool {
+	switch v {
+	case "", PortsTCP, PortsUDP, PortsBoth:
+		return true
+	}
+	return false
 }
 
 // ClientConfig is the [client] TOML table: kharej side of a reverse tunnel
 // (dials Iran, delivers each connection to the local backend).
 type ClientConfig struct {
-	// Naive optionally reaches the loopback reverse target through a tunnel-owned official Chromium Naive helper; experimental and disabled when empty.
+	// Native ([client.naive]) optionally reaches the loopback reverse target through a tunnel-owned official Chromium Naive helper; experimental and disabled when empty.
 	Naive NaiveClientConfig `toml:"naive"`
-	// Xray optionally reaches the loopback reverse target through a restricted tunnel-owned XHTTP/TLS or RAW/REALITY helper.
+	// Xray optionally reaches the loopback reverse target through a restricted tunnel-owned XHTTP or Vision helper.
 	Xray XrayClientConfig `toml:"xray"`
 	// RemoteAddr is the server's address and port, as the client dials it. The
 	// port must match the server's bind_addr.
@@ -566,7 +610,10 @@ type ClientConfig struct {
 	// NGINX — in front of the tunnel, which holds a different TLS session from
 	// the client so a bound proof can never match. It is off by default because
 	// it hands the token to whoever terminates the TLS; turn it on only when a
-	// trusted proxy is doing so, and set it on both ends.
+	// trusted proxy is doing so, and set it on both ends. On the plain engine
+	// an end without peer_auth sends the token anyway, which such a proxy
+	// passes on; a strict end binds its proof like v2.0.0 and needs this set
+	// behind one, on both ends, though the token is still not sent.
 	SimpleAuth bool `toml:"simple_auth"`
 	// PeerAuth is "required" to refuse a peer on the handshake before v2.0.0
 	// on the plain transports (tcp, tcpmux, ws, wsmux, udp). That handshake
@@ -575,7 +622,10 @@ type ClientConfig struct {
 	// its two servers are upgraded one after the other, until the other end
 	// has once proved itself the new way; from then on the old handshake is
 	// refused anyway (remembered beside this file). Setup Links from v2.0.0
-	// write "required".
+	// write "required". On tcp, tcpmux, ws, wss, wsmux and wssmux, "required"
+	// (or a peer seen to prove itself) makes this end use a handshake where
+	// the token never crosses the wire and every destination is sealed; an end
+	// that is neither keeps the plain engine's wire, which sends the token.
 	PeerAuth string `toml:"peer_auth"`
 	// PeerPinPath is where the engine remembers that the other end has proved
 	// itself; set from the config file's path at start, never from the file.
@@ -651,6 +701,12 @@ type ClientConfig struct {
 	// Embedded so the pck_* keys sit at the top level too. Only used when
 	// transport = "pck".
 	PckConfig
+	// Embedded so encryption, splash and shadow_sni sit at the top level too.
+	// Used by the stream transports only.
+	EncryptionConfig
+	// Embedded so speed and stripe_conns sit at the top level too. Used by
+	// tcp and tcpmux only.
+	SpeedConfig
 }
 
 // Config is one TOML file's decoded tables. Exactly one engine is meant to be
@@ -674,4 +730,9 @@ type Config struct {
 	// so that such a file is recognised and refused by name rather than read
 	// as empty; see config/legacydirect.go.
 	Direct LegacyDirectConfig `toml:"direct"`
+	// Kernel is the exclusive [kernel] engine: a standard Linux IP tunnel
+	// (fou-gre, xgre, gue-ipip, ipip or sit). See config/kernel.go.
+	Kernel KernelConfig `toml:"kernel"`
+	// AWG is the exclusive independent AmneziaWG engine, managed like other tunnels.
+	AWG AWGConfig `toml:"awg"`
 }

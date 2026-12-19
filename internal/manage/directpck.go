@@ -145,6 +145,8 @@ func setupPckAsking(side directSide, skipPcap bool) {
 		return
 	}
 	cfg := l3Spec{Side: side, Carrier: l3.CarrierPck, Encap: "gre"}
+	var own, ownRecord string
+	cfg.Name, own, ownRecord = askDirectIdentity(side, l3.CarrierPck)
 
 	if side == sideIran {
 		host := strings.Trim(strings.TrimSpace(tui.Prompt("Kharej IP Or Domain: ")), "[]")
@@ -183,7 +185,11 @@ func setupPckAsking(side directSide, skipPcap bool) {
 			tui.PressEnter()
 			return
 		}
-		cfg.AcceptUDP = tui.Confirm("Carry UDP As Well As TCP On Those Ports", false)
+		proto, ok := askPortProtocol(allPortProtocols, config.PortsTCP)
+		if !ok {
+			return
+		}
+		cfg.SetPortProtocol(proto)
 		// The key, made here: both ends must hold the same one, and the setup
 		// link carries it across.
 		cfg.Token = randomToken(64)
@@ -212,8 +218,6 @@ func setupPckAsking(side directSide, skipPcap bool) {
 			return
 		}
 	}
-	cfg.Name = uniqueName(tui.PromptDefault("Tunnel Name", cfg.DefaultName()))
-
 	cfg.Preset = choosePckPreset()
 	if tui.Confirm("Fine-Tune The Advanced Settings", false) {
 		if !askPckFineTune(&cfg, side == sideIran) {
@@ -223,9 +227,10 @@ func setupPckAsking(side directSide, skipPcap bool) {
 
 	link := ""
 	var extras linkExtras
+	extras.own = ownRecord
 	if side == sideIran {
 		extras.restartHours, extras.restartMinute = askScheduledRestart()
-		link = pendingShareLinkFrom(cfg, "", extras)
+		link = pendingShareLinkFrom(cfg, own, extras)
 	}
 	if err := validL3Spec(cfg); err != nil {
 		tui.Error(err.Error())
@@ -258,9 +263,7 @@ func summarisePck(cfg l3Spec, link string) {
 	if cfg.Side == sideIran {
 		row("Dials", cfg.Addr)
 		ports := strings.Join(cfg.Ports, ", ")
-		if cfg.AcceptUDP {
-			ports += "  (TCP + UDP)"
-		}
+		ports += "  (" + portProtocolLabel(cfg.PortProtocol()) + ")"
 		row("Forwarded Ports", ports)
 	} else {
 		row("Listens On", cfg.Addr)
@@ -459,9 +462,11 @@ func editPck(t Tunnel, l config.L3Config) bool {
 			saveL3(t, l)
 			return true
 		})
-		add("UDP Forwarding", "now "+onOff(l.AcceptUDP), func() bool {
-			l.AcceptUDP = tui.Confirm("Carry UDP As Well As TCP", l.AcceptUDP)
-			saveL3(t, l)
+		add("Forwarded Ports Carry", "now "+portProtocolLabel(l3PortProtocol(l)), func() bool {
+			if proto, ok := askPortProtocol(allPortProtocols, l3PortProtocol(l)); ok {
+				setL3PortProtocol(&l, proto)
+				saveL3(t, l)
+			}
 			return true
 		})
 	}
@@ -498,6 +503,10 @@ func editPck(t Tunnel, l config.L3Config) bool {
 			}
 			movePeer(&l, addr)
 			saveL3(t, l)
+			return true
+		})
+		add("Iran Address (Setup Link)", "now "+orDefault(LinkDial(t.Name), "this server's public address"), func() bool {
+			changeLinkAddress(t.Name, true)
 			return true
 		})
 	}

@@ -48,8 +48,10 @@ purpose: a page that opens with healthy numbers and hides the one failure among
 them is a page that gets glanced at and trusted.
 
 Beside the traffic card sits a square **Sponsored** box: an image (GIF, PNG,
-JPEG or WebP) and a link, published by the developer on their own server so it
-can change without a release. The panel fetches it in the background — direct,
+JPEG or WebP) and a link, published in this repository's `img` folder (`ad.json`
+and the image it names) so it changes with a commit, not a release. To change
+it, edit `img/ad.json` (`image`, `link`, `title`) or replace the image file;
+panels pick it up within 30 minutes. The panel fetches it in the background — direct,
 then through the tunnel relay, like an update — every 30 minutes at most, caches
 it under `/etc/backpack/showcase/`, and serves it from its own origin; the
 browser never contacts the publishing server. With nothing cached the box is
@@ -68,6 +70,61 @@ command to carry to the other end and nothing to wait for. See
 
 *CLI: nothing. There is no Backpack state on a managed server to configure.*
 
+### AmneziaWG / kernel… — the Tunnels screen
+
+The **AmneziaWG / kernel…** button next to *Add tunnel* makes the Iran end of an AmneziaWG
+tunnel or of a kernel one (fou-gre, gue-ipip, ipip, sit, xgre) in two boxes: which kind,
+then that kind's own fields, filled with a free subnet, a free name and this server's public
+IP. AmneziaWG has no kharej address to give (the kharej dials in); a kernel tunnel needs the
+kharej's IPv4; the kinds that carry IPv6 inside have no forwarded ports. The tunnel is
+written and started by the same routine the menu uses, then the panel opens its Share
+screen, where the setup link for the kharej is. Kernel tunnels are not encrypted, and the
+box says so. The kharej end is that link, applied on the other server.
+CLI: Setup Iran → Direct → AmneziaWG or a kernel method.
+### Review before saving — the Edit screen
+
+*Save* on a tunnel's Edit screen first asks the server what the edit would change, writing
+nothing, and shows it: each setting with what it was and what it becomes, credentials
+hidden, as the menu's *Review Changes* does. *Save and restart* applies it; an edit that
+changes nothing says so instead of restarting the tunnel. Reverse, direct, AmneziaWG and
+kernel tunnels all go through it.
+### Server tuning — the Manage screen
+
+A card on *Manage* with the menu's *Optimize* screen: **Apply optimizations** (BBR and fq,
+socket-buffer ceilings, file limits, your tunnels' ports kept out of the source-port pool)
+and **Turn on high concurrency** / **Restore the original range** (the opt-in profile that
+widens the source ports to `10240 65535`; no tunnel restarts). Each asks first, then shows
+what it did. The buttons are disabled, with the reason, when the panel is not running as root
+or the host is not Linux. Admin only.
+
+### Path analysis — `#/analysis`
+
+The step beyond the Connection Test: why a route fails, not only whether it does.
+Pick the far end of one of the server's tunnels, or type an address and port, and
+the panel measures the way there from this server alone — an echo series (loss,
+round trip, jitter), fifteen TCP connections to the tunnel port with each outcome
+named (opened, refused, silent), a few other ports on the same address, the packet
+size the path carries (Linux), and whether this server's DNS agrees with a public
+resolver. The measurements are read together into findings (a blackholed address, a
+single silent port, refusals that look like injected resets, intermittent drops, a
+narrow path, rewritten DNS), each with what to do. Every verdict is worded as what the
+evidence resembles: a filter cannot be seen from outside, only its effects. The
+report can be copied as text, with the host part of every address hidden by
+default. One analysis runs at a time; admin only to start one.
+
+### Assistant — `#/assistant`
+
+How to let an AI assistant read both ends of the tunnels. `backpack --mcp` answers an
+assistant over standard input and output — the Model Context Protocol — and the assistant
+starts it itself, over ssh for a server that is not the machine it runs on, so nothing new
+is exposed: no port, no token. The page gives the configuration to paste for Claude Desktop
+and the two commands for Claude Code, one entry for the Iran server and one for the kharej
+server, so the assistant sees both sides of one tunnel together, and lists the tools it will
+be able to use. Every tool only reads: the report, the Diagnosis findings, one path analysis
+of a tunnel's far end, and a tunnel's journal. By default tunnel names are shown as
+tunnel-1, tunnel-2… and the host part of every address is hidden; `--mcp-unmasked` turns that
+off, and the page says what that sends to whoever runs the assistant.
+
 ### Connection test — `#/conntest`
 
 The Iran side of the menu's Connection Test. Public IPv4 and IPv6 addresses on
@@ -85,6 +142,13 @@ sequence so their bandwidth tests do not interfere. An unreachable coordinator
 is reported as an unavailable path, without a protocol verdict, and the other
 family continues. All paths can be stopped together.
 
+**Earlier tests** sits under the test: every finished test is saved (the menu and the
+panel keep the same store), and the table compares each transport across all of them —
+how many saved runs held, loss, RTT, and the median speed of the healthy ones. It is the
+menu's *Test history → Compare* and `backpack test compare`. Steady is a count of
+samples, not an uptime percentage; a test stopped early and a skipped row are left out,
+and a gaming test is compared only with other gaming tests.
+
 Use the path buttons to inspect separate results and compare recommendations.
 The overall recommendation identifies both the winning address and transport.
 Failed and skipped rows remain visible, including the reason for each skip.
@@ -93,6 +157,16 @@ carrier — PCK, xDi and SNI — and IP spoofing) are explicitly skipped for IPv
 uses a 1280-byte minimum, its own fragmentation option and a 40-byte IP header;
 a suggested TCP MSS subtracts 60 bytes. Missing managed helpers are skipped as
 before. All temporary test engines and files are removed when the test ends.
+
+The form's **What to measure** switch is *Full test* or *Gaming*. Gaming
+echoes ten times a second for thirty seconds per transport and runs no speed
+test; each row shows its round trip, jitter, worst echo and loss in place of
+speeds, and the recommendation is the lowest latency, not the fastest.
+
+The form's **Transports** switch is *All of them* or *Only some*: the second
+shows one tick box per transport (served by the panel, so a transport added to
+the test appears in it), and only the ticked ones are tested. Nothing ticked
+tests them all.
 
 *CLI: 0 Connection Test → Iran.*
 
@@ -110,6 +184,14 @@ Auto Refresh (a 24-hour dial counting down to the next restart on the server's
 clock), the Built-in Proxy (on this server, or wired to a reverse tunnel with the
 kharej's `backpack proxy enable` line; a test that speaks its handshake) and
 File Locations (a search bar that opens), on one page.
+
+Below them, two cards for when something is wrong. **Diagnosis** lists what the
+server recorded — a tunnel down or restarted, a stretch of heavy resending, a change
+to the firewall — newest first, each with the evidence and the cause that could be
+worked out (or the statement that none could); it copies as text and can be cleared.
+**Report** builds one text of the tunnels' state, those findings and the last path
+analysis, with names and the host part of addresses hidden by default, to copy or
+save. Nothing is sent from the panel.
 
 *CLI: 3 Manage → Auto Refresh, Built-in Proxy, File Locations.*
 
@@ -134,6 +216,11 @@ were on. `fr-relay` below is an example name.
 | Link test | `#/t/fr-relay/link` | Twelve TCP connects to the tunnel port, then the transport the measurement argues for. Same branch logic as the CLI's recommendation, in the same order. | Manage → Link Test |
 | Setup link | `#/t/fr-relay/share` | The link that builds the tunnel's other end, with the one line for a kharej (`sudo backpack link apply '…'`) and the install-and-set-up line for one without Backpack. Add tunnel shows the same block when it builds only this end. | Manage → Manage Tunnels → Setup Link |
 | Traffic limit | `#/t/fr-relay/quota` | How much the tunnel may carry, in and out together, before it goes offline: used, limit and what is left, presets from 50 GB to 10 TB or any amount, and quick adds. Opened from the pencil in the card's bottom band, on the Iran end only. The count survives restarts and updates; the engine takes the tunnel offline the moment it reaches the limit and brings it back when the limit is raised. Reset usage (either end) restarts the tunnel and starts the count from zero, keeping the limit; `backpack tunnel reset-usage <name>` or `--all` does the same from a terminal. | — (panel only) |
+| Add port | the **⋯** menu on a server-end tunnel's card | A box with one field: type `8443` (the same port on the other end) or `8443=127.0.0.1:80`, and it is added to the tunnel's forwarded ports without retyping the list; several can be typed at once. A port already forwarded is refused in the box. It is the tunnel's own edit underneath, so the tunnel restarts once. Not on direct tunnels, whose ports are on their Edit form. | Manage → Manage Tunnels → Edit |
+| Ping all | the **Ping all** button above the tunnel cards | Measures the path to every tunnel's far end in the background and lists one line a tunnel: latency and loss, no reply, or not connected (a server with no peer). *Ping again* measures afresh. The menu's *Manage → Ping All* and the Telegram bot's *Ping all* are the same list. | Manage → Ping All |
+| Change Iran address | the **⋯** menu on a kharej (client) reverse tunnel's card | A box with one field: the new IP or hostname of the Iran server. The tunnel keeps its port, so a port typed with it is refused with the reason; the address it already uses is refused too. It is the tunnel's own edit underneath, so the tunnel restarts once. The Iran end must already be listening on the new address. | Manage → Manage Tunnels → Edit |
+| Add backup Iran address | the **⋯** menu on the same card | A box with one field: another Iran address, tried in turn when the main one stops answering. A bare address uses the tunnel's port; `203.0.113.9:5555` names another. One the tunnel already has is refused. The rest of the connection block (proxy, pinned interface, load balancing) is written back as it was. | Manage → Manage Tunnels → Backup server addresses |
+| Strict peer auth | the **⋯** menu on a card whose transport has the proof handshake (tcp, tcpmux, ws, wss, wsmux, wssmux, udp), either end | Turns `peer_auth = "required"` on or off after saying what it does: with it on this end refuses a peer that does not prove itself, so the other end must be v2.0.0 or later. The tunnel restarts once. A setup link from v2.0.0 already turns it on for both ends; the Add form's *Connection* drawer has the same switch. | Manage → Manage Tunnels → Edit → Strict Peer Authentication |
 | Edit | `#/t/fr-relay/edit` | Every setting the tunnel has. The values come from the same call the CLI's edit screen makes, so a tunnel edited here is byte for byte a tunnel edited in the terminal. | Manage → Manage Tunnels → Edit |
 | Undo | `#/t/fr-relay/undo` | The configuration history for this tunnel, and a restore back to any earlier version of it. | Manage → Manage Tunnels → Config history |
 
@@ -200,4 +287,4 @@ hash همه‌جا درست reload می‌شود. هر صفحه‌ای در ای
 
 ---
 
-*Last verified against Backpack v2.0.0.*
+*Last verified against Backpack v2.1.0.*

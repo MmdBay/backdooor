@@ -17,6 +17,7 @@ import * as store from '../store.js';
 import { openScreen } from '../ui/screen.js';
 import { oops, toast } from '../ui/toast.js';
 import { go } from '../router.js';
+import { nativeFields, nativeProblem, nativePayload, nativeRows, readNative } from '../lib/native.js';
 
 export function addView(ctx) {
   openScreen('add', {
@@ -81,10 +82,12 @@ export function addView(ctx) {
          and the two raw carriers own their own drawer. A field that does not
          belong to the chosen transport is not shown, because writing it would
          put a key in the config that transport never reads. */
-      const isMux = t => ['tcpmux', 'wsmux', 'wssmux', 'kcp', 'xdi', 'spoof', 'pck'].includes(t);
+      const isMux = t => ['tcpmux', 'sudoku', 'ledger', 'tide', 'chameleon', 'wsmux', 'wssmux', 'kcp', 'xdi', 'spoof', 'pck'].includes(t);
       const isKCP = t => ['kcp', 'xdi', 'spoof', 'pck'].includes(t);
-      const isHTTPS = t => ['naive', 'xhttp', 'reality'].includes(t);
+      const isHTTPS = t => ['naive', 'xhttp', 'vision'].includes(t);
       const needsTLS = t => ['wss', 'wssmux'].includes(t);
+      /* The transports with the proof handshake — SupportsPeerAuth in manage. */
+      const hasPeerProof = t => ['tcp', 'tcpmux', 'ws', 'wss', 'wsmux', 'wssmux', 'udp'].includes(t);
       /* Both taken from internal/manage/config.go, because the server refuses
          these combinations by name and a form that offers them is a form that
          collects an answer only to have it rejected. */
@@ -103,6 +106,7 @@ export function addView(ctx) {
         on('[name^="tune.mux"]', isMux(t));
         on('[name^="tune.kcp"]', isKCP(t));
         on('[data-when="tls"]', needsTLS(t));
+        on('[data-when="peerauth"]', hasPeerProof(t));
 
         /* The packet-carrier drawer only means anything on its own transport —
            on plain TCP it was offering settings nothing reads. The spoof drawer
@@ -113,12 +117,12 @@ export function addView(ctx) {
 
 
         /* The HTTPS transports: built here on the Iran side only, so their
-           note, and REALITY's cover, show only there. */
+           note, and Vision's cover, show only there. */
         const https = isHTTPS(t) && chosen.side === 'server';
         const hr = root.querySelector('#httpsRow');
         if (hr) hr.hidden = !https;
         const cr = root.querySelector('#coverRow');
-        if (cr) cr.hidden = !(https && t === 'reality');
+        if (cr) cr.hidden = !(https && t === 'vision');
         const tn = root.querySelector('#tlsNameRow');
         if (tn) tn.hidden = !(https && t === 'xhttp');
       }
@@ -133,11 +137,42 @@ export function addView(ctx) {
         const iran = chosen.side === 'server';
         const row = sel => root.querySelector(sel)?.closest('.f3, .tg3');
         const set = (sel, yes) => { const r = row(sel); if (r) r.hidden = !yes; };
-        const proxyOK = ['tcp', 'tcpmux', 'kcp', 'wsmux', 'wssmux', 'stealth', 'quic', 'pck'].includes(t);
+        const proxyOK = ['tcp', 'tcpmux', 'sudoku', 'ledger', 'tide', 'chameleon', 'kcp', 'wsmux', 'wssmux', 'stealth', 'quic', 'pck'].includes(t);
         set('[data-name="proxyProtocol"]', iran && proxyOK);
         // udp forwards UDP ports by nature; the HTTPS helpers carry TCP only.
-        set('#ft-acceptUDP', t !== 'udp' && !isHTTPS(t));
+        set('#ft-portProtocol', iran && t !== 'udp' && !isHTTPS(t));
         set('#ft-zeroCopy', t === 'tcp');
+        set('[name="tune.covers"]', t === 'chameleon'); // Chameleon's covers and their ports
+        // Encryption: offered where the transport carries more than none, with
+        // only the modes it carries; a mode it does not falls back to none.
+        const modes = (opts.encryption || {})[t] || [];
+        set('#ft-encryption', modes.length > 1); // the HTTPS helpers' list is the server's
+        // Splash needs encrypted traffic: wss, wssmux, or an encryption
+        // (config.SplashAllowed); the switch shows where it can be on.
+        const encOn = (root.querySelector('input[name="tune.encryption"]')?.value || 'none') !== 'none';
+        set('#ft-splash', !isHTTPS(t) && (['wss', 'wssmux'].includes(t) || (modes.length > 1 && encOn)));
+        const enc = root.querySelector('#ft-encryption');
+        if (enc) {
+          enc.querySelectorAll('.sel4opt').forEach(b => { b.hidden = !modes.includes(b.dataset.value); });
+          const inp = enc.nextElementSibling;
+          if (inp && inp.name === 'tune.encryption' && !modes.includes(inp.value)) {
+            inp.value = 'none';
+            inp.dataset.drawn = '1';
+            if (enc.childNodes[0]) enc.childNodes[0].textContent = 'None';
+          }
+        }
+        // Speed: stripe where the transport carries it (manage.StripeTransports);
+        // elsewhere it falls back to none.
+        const speedOK = (opts.speed || []).includes(t);
+        set('#ft-speed', speedOK);
+        const spd = root.querySelector('#ft-speed');
+        const spdIn = spd?.nextElementSibling;
+        if (spdIn && spdIn.name === 'tune.speed' && !speedOK && spdIn.value !== 'none') {
+          spdIn.value = 'none';
+          spdIn.dataset.drawn = '1';
+          if (spd.childNodes[0]) spd.childNodes[0].textContent = 'None';
+        }
+        set('[name="tune.stripeConns"]', speedOK && spdIn?.value === 'stripe');
         set('#ft-mss', !isDatagram(t));
         // The pool is the dialling side's; Iran never opens one.
         set('#ft-connectionPool', !iran);
@@ -198,20 +233,46 @@ export function addView(ctx) {
       /* What /api/direct/options said: the presets with what each sets in the PCK
          engine, and the lists its fine-tune menus offer. */
       let directOpts = null;
+      /* AmneziaWG and the kernel methods are carriers in the same grid. They are
+         built by their own endpoint, with their own fields, and only the Iran
+         end here: the kharej is the setup link. */
+      let carrierList = [];
+      const nativeCarrier = () => carrierList.find(c => c.native && c.value === chosen.carrier);
+      let nativePainted = '';
+      async function paintNative() {
+        const c = nativeCarrier();
+        const pane = root.querySelector('#nativepane');
+        if (!pane) return;
+        if (!c) { nativePainted = ''; pane.hidden = true; return; }
+        pane.hidden = false;
+        if (nativePainted === c.value) return;
+        nativePainted = c.value;
+        let d = {};
+        try { d = (await api.nativeOptions(c.value)).defaults || {}; } catch (e) { oops(e); }
+        if (nativePainted !== c.value) return;
+        pane.querySelector('.nbody').innerHTML = nativeRows(nativeFields(c.value, c, d));
+        pane.querySelector('.ndesc').textContent = c.desc || '';
+      }
       async function paintCarriers() {
         const grid = root.querySelector('.step3direct .trgrid');
         if (!grid) return;
         let carriers = [];
         try { directOpts = await api.directOptions(); carriers = directOpts.carriers || []; } catch (e) { return; }
         if (!carriers.length) return;
+        carrierList = carriers;
         grid.innerHTML = carriers.map((c, i) => {
           const needsRoot = c.needsRoot ? '<span class="root2">needs root</span>' : '';
-          return `<button class="dc${i === 0 ? ' on' : ''}" data-car="${esc(c.value)}"
+          return `<button class="dc${i === 0 ? ' on' : ''}" data-car="${esc(c.value)}"${c.native ? ' data-native="1"' : ''}
             data-fn="setCar" data-args="'${esc(c.value)}'" title="${esc(c.desc || '')}">
             <span class="tn2"><b>${esc(c.label)}</b>
             <span class="key2">${esc(c.value)}</span>${needsRoot}</span></button>`;
         }).join('');
         chosen.carrier = carriers[0].value;
+        if (!root.querySelector('#nativepane')) {
+          grid.closest('.grp3').insertAdjacentHTML('afterend', `<div class="grp3" id="nativepane" hidden>
+            <div class="gl3">The tunnel</div><div class="fnote ndesc"></div>
+            <div class="fgrid nbody"></div></div>`);
+        }
         applyShape();
         showPresetDefaults();
       }
@@ -270,6 +331,14 @@ export function addView(ctx) {
         switch (id) {
           case 'ft-logLevel':
             return ['debug', 'info', 'warn', 'error'].map(v => ({ value: v, label: v }));
+          case 'ft-encryption':
+            return (opts.encryptionChoices || []).map(c => ({ value: c.value, label: c.label }));
+          case 'ft-speed':
+            return (opts.speedChoices || []).map(c => ({ value: c.value, label: c.label }));
+          case 'ft-portProtocol':
+          case 'dt-portProtocol':
+            return [{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' },
+              { value: 'both', label: 'TCP + UDP' }];
           case 'sp-profile':
             return (opts.spoofProfiles || []).map(v => ({ value: v, label: v }));
           case 'sp-uplink':
@@ -342,12 +411,15 @@ export function addView(ctx) {
           const menu = el('div', { class: 'sel4menu', hidden: true });
           choices.forEach(c => {
             const opt = el('button', { type: 'button', class: 'sel4opt', text: c.label });
+            opt.dataset.value = c.value;
             opt.addEventListener('click', ev => {
               ev.stopPropagation();
               input.value = c.value;
               delete input.dataset.drawn;
               sel.childNodes[0].textContent = c.label;
               close4();
+              // Splash is offered with an encryption; see transportRows.
+              if (sel.id === 'ft-encryption' || sel.id === 'ft-speed') transportRows();
             });
             menu.append(opt);
           });
@@ -451,6 +523,9 @@ export function addView(ctx) {
 
       function applyShape() {
         const direct = chosen.direction === 'direct';
+        /* What a native carrier hid is shown again first; the rules below then
+           hide whatever the mode and the carrier still say to. */
+        root.querySelectorAll('[data-native-hid]').forEach(g => { g.hidden = false; delete g.dataset.nativeHid; });
         show('.step3rev', !direct);
         show('.step3direct', direct);
         /* The line above the carriers was the markup's, written for Reverse,
@@ -474,7 +549,7 @@ export function addView(ctx) {
            the one telling the operator it was required. */
         root.querySelectorAll('[data-when]').forEach(n => {
           const when = n.dataset.when;
-          if (when === 'server' || when === 'client' || when === 'tls') return;
+          if (when === 'server' || when === 'client' || when === 'tls' || when === 'peerauth') return;
           const row = n.closest('.f3, .tg3, .f, .row') || n;
           /* "!gre" is every carrier but that one: the rows a kernel GRE link
              has no use for — a tunnel port, a token, error correction. */
@@ -502,6 +577,26 @@ export function addView(ctx) {
           // its own settings when the operator switched away and back.
           if (wrong) g.classList.remove('open');
         });
+        /* A native carrier (AmneziaWG, a kernel method) is offered on the Iran
+           side only. Every other group of the Direct step belongs to the
+           layer-3 carriers, so they stand aside while one is chosen and come
+           back when it is not. */
+        root.querySelectorAll('[data-native]').forEach(b => { b.hidden = chosen.side === 'client'; });
+        if (chosen.side === 'client' && nativeCarrier()) {
+          const first = carrierList.find(c => !c.native);
+          if (first) {
+            chosen.carrier = first.value;
+            root.querySelectorAll('.dc').forEach(b => b.classList.toggle('on', b.dataset.car === first.value));
+          }
+        }
+        {
+          const native = direct && !!nativeCarrier();
+          root.querySelectorAll('.step3direct .grp3, .step3direct .dr2b, .step[data-s] .grp3, .step[data-s] .dr2b').forEach(g => {
+            if (g.id === 'nativepane' || g.querySelector('.trgrid')) return;
+            if (native && !g.hidden) { g.hidden = true; g.dataset.nativeHid = '1'; }
+          });
+          paintNative();
+        }
         // The token and the far end's address are the panel's business now.
         root.querySelectorAll('.tokgone, .addrgone').forEach(n => { n.hidden = true; });
         if (!direct) transportRows();
@@ -667,6 +762,32 @@ export function addView(ctx) {
         if (back) back.disabled = at === 0;
         paintNav(at);
         if (at === of - 1) finish();
+      });
+
+      /* A setup link builds this end in one step — the only way a kharej
+         gets an HTTPS tunnel here — so it skips the rest of the wizard. */
+      root.querySelector('#alinkGo')?.addEventListener('click', async () => {
+        const btn = root.querySelector('#alinkGo');
+        const msg = root.querySelector('#alinkMsg');
+        const say = text => {
+          if (!msg) return;
+          msg.hidden = !text;
+          msg.lastElementChild.textContent = text || '';
+        };
+        const link = (root.querySelector('#alink')?.value || '').trim();
+        if (!link) { say('Paste the setup link first.'); return; }
+        say('');
+        btn.disabled = true;
+        try {
+          const out = await api.linkApply(link);
+          toast(`${out.Name} is set up${out.Active ? ' and running' : ''}.`);
+          store.refresh();
+          close();
+        } catch (e) {
+          say(e.message || String(e));
+        } finally {
+          btn.disabled = false;
+        }
       });
 
       root.addEventListener('pick', ev => {
@@ -1146,6 +1267,14 @@ export function addView(ctx) {
        * is shown, so pressing Continue on the step before it is the commit.
        */
       async function submitTunnel() {
+        const nat = chosen.direction === 'direct' && nativeCarrier();
+        if (nat) {
+          const v = readNative(root.querySelector('#nativepane'));
+          const why = nativeProblem(nat.value, v);
+          if (why) throw new Error(why);
+          const made = await api.nativeCreate(nativePayload(nat.value, v));
+          return { r: made, name: made.name };
+        }
         /* Only what applies: a hidden field belongs to the other side or the
            other kind of tunnel, and sending it would describe a tunnel nobody
            asked for.

@@ -167,16 +167,16 @@ func TestThePresetsDescribeThePckEngine(t *testing.T) {
 // Setup → Direct → PCK asks what every other transport asks, minus what PCK no
 // longer needs, and never a TUN question.
 func TestThePckWizardAsksNothingAboutATun(t *testing.T) {
-	// Iran: kharej address, tunnel port, ports, UDP, name, preset, fine-tune,
-	// restart schedule, create — and the final Enter. Accepting every default
+	// Iran: name, this server, kharej address, tunnel port, ports, UDP, preset,
+	// fine-tune, restart schedule, create — and the final Enter. Accepting every default
 	// but the address and the ports.
-	restore := tui.SetInput(strings.NewReader("203.0.113.9\n\n9443,2053=8443\ny\n\n1\nn\n0\nn\n"))
+	restore := tui.SetInput(strings.NewReader("\n198.51.100.1\n203.0.113.9\n\n9443,2053=8443\n3\n1\nn\n0\nn\n"))
 	var out string
 	func() {
 		defer restore()
 		out = capture(t, func() { setupPckForTest(sideIran) })
 	}()
-	for _, ask := range []string{"Kharej IP Or Domain", "Tunnel Port", "Forwarded Ports", "Carry UDP", "Tunnel Name",
+	for _, ask := range []string{"Kharej IP Or Domain", "Tunnel Port", "Forwarded Ports", "What Do The Forwarded Ports Carry?", "Tunnel Name",
 		"How Should The Tunnel Be Tuned?", "Fine-Tune", "Create This Tunnel"} {
 		if !strings.Contains(out, ask) {
 			t.Errorf("the Iran wizard never asked %q:\n%s", ask, out)
@@ -199,12 +199,12 @@ func TestThePckWizardAsksNothingAboutATun(t *testing.T) {
 // The wizard stops before asking anything on a build that cannot capture.
 // Run on every machine through the seam rather than the constant.
 func TestThePckKharejManualAsksForTheKeyAndNothingAboutATun(t *testing.T) {
-	// Port, token, name, preset, fine-tune, and "n" to Create. The preset is
+	// Name, port, token, preset, fine-tune, and "n" to Create. The preset is
 	// chosen by number: an empty line there was read as no choice, the two
 	// answers after it went to the wrong questions, and Create took its default
 	// — so on a machine where /etc/backpack is writable (CI) the test made a
 	// real tunnel file, and the tests after it found port 9000 taken.
-	restore := tui.SetInput(strings.NewReader("\nthe-iran-token\nmy-kharej\n1\nn\nn\n"))
+	restore := tui.SetInput(strings.NewReader("my-kharej\n\nthe-iran-token\n1\nn\nn\n"))
 	var out string
 	func() {
 		defer restore()

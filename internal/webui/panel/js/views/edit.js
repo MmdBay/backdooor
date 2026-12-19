@@ -14,6 +14,8 @@ import * as api from '../api.js';
 import * as store from '../store.js';
 import { openScreen } from '../ui/screen.js';
 import { oops, toast } from '../ui/toast.js';
+import { confirmBox } from '../ui/confirm.js';
+import { changeLine, isNoChange } from '../lib/review.js';
 import { go } from '../router.js';
 import { setupLinkHTML, bindSetupLink } from '../ui/setuplink.js';
 
@@ -144,12 +146,12 @@ function read(root) {
  * server refuses several of these by name and a form that collects an answer
  * only to have it rejected is worse than one that never asked.
  */
-const isMux = t => ['tcpmux', 'wsmux', 'wssmux', 'kcp', 'xdi', 'spoof', 'pck'].includes(t);
+const isMux = t => ['tcpmux', 'sudoku', 'ledger', 'tide', 'chameleon', 'wsmux', 'wssmux', 'kcp', 'xdi', 'spoof', 'pck'].includes(t);
 const needsTLS = t => ['wss', 'wssmux'].includes(t);
 const isKCP = t => ['kcp', 'xdi', 'spoof', 'pck'].includes(t);
 const isDatagram = t => ['udp', 'kcp', 'xdi', 'quic', 'pck'].includes(t);
 const takesProxyProtocol = t =>
-  ['tcp', 'tcpmux', 'kcp', 'wsmux', 'wssmux', 'stealth', 'quic', 'pck'].includes(t);
+  ['tcp', 'tcpmux', 'sudoku', 'ledger', 'tide', 'chameleon', 'kcp', 'wsmux', 'wssmux', 'stealth', 'quic', 'pck'].includes(t);
 
 function shapeForTransport(root, settings, tunnel) {
   const t = String(settings.transport || tunnel?.transport || '').toLowerCase();
@@ -181,9 +183,35 @@ function shapeForTransport(root, settings, tunnel) {
 
   // Which half of the tunnel this is decides the rest.
   show(byName('serverAddr'), !server);
+  show(byName('conn.interface'), !server && !isDatagram(t));
+  show(byName('conn.localAddr'), !server);
+  show(byName('iranAddr'), server);
+  show(byName('kharejAddr'), server);
   show(byName('ports'), server);
-  show(byName('tune.acceptUDP'), server);
+  // The HTTPS helpers and udp offer one kind only, so there is nothing to
+  // choose there.
+  show(byName('tune.portProtocol'), server && t !== 'udp' &&
+    !['naive', 'xhttp', 'vision'].includes(t));
   show(byName('tune.channelSize'), server);
+  // Encryption: where the transport carries more than none, offering only the
+  // modes it carries (config.EncryptionModes, as the server sends it).
+  const encModes = ((wireControls.opts || {}).encryption || {})[t] || [];
+  show(byName('tune.encryption'), !direct && encModes.length > 1);
+  // Splash needs encrypted traffic (config.SplashAllowed): wss, wssmux, or
+  // any of the others with an encryption; the server drops it elsewhere.
+  show(byName('tune.splash'), !direct && encModes.length > 1 &&
+    !['naive', 'xhttp', 'vision'].includes(t));
+  root.querySelectorAll('.sel[data-name="tune.encryption"] .selopt').forEach(b => {
+    b.hidden = !encModes.includes(b.dataset.value);
+  });
+  // Speed: stripe where the transport carries it (manage.StripeTransports).
+  const speedOK = !direct && ((wireControls.opts || {}).speed || []).includes(t);
+  show(byName('tune.speed'), speedOK);
+  // The sockets are the kharej's to open; Iran takes what comes.
+  show(byName('tune.stripeConns'), speedOK && !server);
+  const sockets = root.querySelector('input[name="tune.stripeConns"]');
+  if (sockets && Number(sockets.value) === 0) sockets.value = ''; // 0 is the default
+
   show(byName('tune.connectionPool'), !server);
   show(byName('tune.aggressivePool'), !server);
 
@@ -225,6 +253,14 @@ async function choicesFor(name, opts, family) {
         ...(opts.pckBlocks || []).filter(v => v !== 'aes').map(v => ({ value: v, label: v }))];
     case 'tune.logLevel':
       return ['debug', 'info', 'warn', 'error'].map(v => ({ value: v, label: v }));
+    case 'tune.encryption':
+      return (opts.encryptionChoices || []).map(c => ({ value: c.value, label: c.label }));
+    case 'tune.speed':
+      return (opts.speedChoices || []).map(c => ({ value: c.value, label: c.label }));
+    case 'tune.portProtocol':
+    case 'portProtocol':
+      return [{ value: 'tcp', label: 'TCP' }, { value: 'udp', label: 'UDP' },
+        { value: 'both', label: 'TCP + UDP' }];
     default:
       return [];
   }
@@ -426,17 +462,27 @@ const field = (name, label, hint = '') => `<div class="f"><label>${label}</label
  * is made of — no MTU, no auto MTU, no error correction — and has a set of its
  * own: the engine's six pck_* values under a fine-tune drawer. The preset
  * decides them unless one is set, and a changed preset sets them back. */
+/* The two servers of a direct tunnel, on the end that dials: this server's own
+   address as the setup link names it, and the kharej's, which a host alone moves
+   without touching the port. */
+const addressFields = set => set.side === 'iran' && set.carrier !== 'masque'
+  ? field('iranAddr', 'Iran address (this server)', 'What the setup link names as this server. Empty uses this panel’s address.') +
+    (set.peerAddr ? field('peerAddr', 'Kharej address', 'A host keeps the port. Change the other server to match, or the tunnel will not meet.') : '')
+  : '';
+
 function pckMarkup(set) {
   const ports = !!set.holdsPorts;
   const chev = '<svg class="x" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>';
   const menu = (name, label, shown) => `<div class="f"><label>${label}</label><div class="sel" data-name="${name}">${shown}` +
     `<span class="sp"></span>${chev}</div></div>`;
-  return `<div class="pane" data-tab="Direct">` +
+  return `<div class="pane" data-tab="Direct">` + addressFields(set) +
     `<div class="f"><label>Carrier</label><div class="sel" data-name="carrier">${esc(set.carrier || '')}<span class="sp"></span>${chev}</div>` +
     `<div class="hint">PCK has no TUN device, so it can't become a routing carrier — add a new tunnel on both servers.</div></div>` +
     ((set.pckNotes || []).length ? `<div class="hint pcknote">${esc(set.pckNotes.join(' · '))}</div>` : '') +
     (ports ? field('ports', 'Forwarded ports', 'Comma separated. PCK carries ports only, so at least one is needed.') +
-      sw('acceptUdp', 'Accept UDP', 'Carry UDP over the forwarded ports.') : '') +
+      `<div class="f"><label>Forwarded ports carry</label><div class="sel" data-name="portProtocol">TCP` +
+      `<span class="sp"></span><svg class="x" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div>` +
+      `<div class="hint">TCP for web and proxies, UDP for WireGuard and games, or both.</div></div>` : '') +
     `<div class="f"><label>Performance preset</label><div class="sel" data-name="preset">Turbo<span class="sp"></span>${chev}</div>` +
     `<div class="tdesc" id="pckEffective">${set.pckEffective ? 'Runs with ' + esc(set.pckEffective) : ''}</div></div>` +
     `<div class="drawer"><button class="dhh" data-fn="dr" data-args="this">PCK fine-tune<span class="note">optional</span>` +
@@ -456,7 +502,7 @@ function directMarkup(set) {
   if (set.pck) return pckMarkup(set);
   const ports = !!set.holdsPorts;
   const gre = !!set.kernel;
-  return `<div class="pane" data-tab="Direct">` +
+  return `<div class="pane" data-tab="Direct">` + addressFields(set) +
     `<div class="f"><label>Carrier</label><div class="sel" data-name="carrier">${esc(set.carrier || '')}` +
     `<span class="sp"></span><svg class="x" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div>` +
     (set.unrunnable ? `<div class="hint warn">${esc(set.unrunnable)}</div>` : '') +
@@ -464,7 +510,9 @@ function directMarkup(set) {
       `the same on both servers.</div>`
       : `<div class="hint">Both ends must match — change the other server too.</div>`) + `</div>` +
     (ports ? field('ports', 'Forwarded ports', 'Comma separated. Blank leaves a plain TUN tunnel.') +
-      sw('acceptUdp', 'Accept UDP', 'Carry UDP over the forwarded ports.') : '') +
+      `<div class="f"><label>Forwarded ports carry</label><div class="sel" data-name="portProtocol">TCP` +
+      `<span class="sp"></span><svg class="x" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div>` +
+      `<div class="hint">TCP for web and proxies, UDP for WireGuard and games, or both.</div></div>` : '') +
     `<div class="f"><label>Performance preset</label><div class="sel" data-name="preset">Turbo` +
     `<span class="sp"></span><svg class="x" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div></div>` +
     `<div class="two">${field('mtu', 'MTU', gre ? '0 takes the interface’s MTU less GRE’s own.' : undefined)}<div></div></div>` +
@@ -636,7 +684,28 @@ export async function editView(ctx) {
       }
       save?.addEventListener('click', async () => {
         const payload = direct ? { name, direct: readDirect(root) } : { name, ...read(root) };
+        /* The connection block is saved whole — a field it does not carry is
+           cleared — so what this form edits goes into what the tunnel has, not
+           in its place: a proxy, an edge IP or backup addresses survive a change
+           of interface. */
+        if (!direct && payload.conn) payload.conn = { ...(settings.conn || {}), ...payload.conn };
         save.disabled = true;
+        /* What this will change, before it is written: the menu shows the same
+           list and asks. Nothing is written or restarted by asking. */
+        try {
+          const rv = await api.tunnelEdit({ ...payload, review: true });
+          if (isNoChange(null, rv.changes)) { toast('Nothing changed.'); save.disabled = false; return; }
+          const proceed = await confirmBox({
+            title: `Save changes to <q>${esc(name)}</q>?`,
+            body: 'The tunnel restarts. If it does not come up, the old settings are put back.',
+            lines: rv.changes.map(changeLine), go: 'Save and restart',
+          });
+          if (!proceed) { save.disabled = false; return; }
+        } catch (e) {
+          if (isNoChange(e)) { toast('Nothing changed.'); } else { oops(e); }
+          save.disabled = false;
+          return;
+        }
         try {
           const r = await api.tunnelEdit(payload);
           if (r.status === 'partial') {
