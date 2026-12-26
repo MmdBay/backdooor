@@ -1,0 +1,109 @@
+/* Holiday dress: see js/ui/season.js. A holiday adds things to the page — a
+   greeting, drawings, something in the air — and leaves its colours alone: the
+   background, the surfaces and the accent stay the ones chosen in Appearance. */
+
+/* above the page, under the dialogs and toasts, and never in the way of a click */
+.sn-sky{position:fixed;inset:0;width:100%;height:100%;z-index:70;pointer-events:none}
+.sn-top{position:fixed;left:0;right:0;top:0;height:0;z-index:69;pointer-events:none}
+.sn-hello{display:inline-flex;align-items:center;gap:8px;margin-right:8px;padding:4px 12px;border-radius:10px;
+  border:1px solid color-mix(in srgb,var(--ac) 45%,transparent);background:color-mix(in srgb,var(--ac) 14%,transparent);
+  color:var(--tx);font-size:12px;font-weight:500;white-space:nowrap}
+.HH .mk{position:relative}
+.sn-mark{position:absolute;left:-10px;top:-15px;transform:rotate(-14deg);line-height:0;pointer-events:none}
+
+/* christmas: a string of lights */
+.sn-lights{position:absolute;left:0;right:0;top:0;display:flex;justify-content:space-around;height:30px;overflow:hidden}
+.sn-lights i{position:relative;width:9px;height:14px;margin-top:8px;border-radius:40% 40% 50% 50%;background:var(--c);
+  animation:sn-blink 2.1s ease-in-out infinite}
+.sn-lights i::before{content:'';position:absolute;left:2px;top:-4px;width:5px;height:5px;border-radius:1px;background:#6d7d74}
+/* the wire sags from one bulb to the next */
+.sn-lights i::after{content:'';position:absolute;left:4px;bottom:calc(100% + 3px);width:calc(100vw / 40);height:8px;
+  border-bottom:1.5px solid #6d7d74;border-radius:0 0 50% 50%}
+.sn-lights i:nth-child(odd){margin-top:12px}
+.sn-lights i:nth-child(odd)::after{height:4px}
+/* the header stands below the string, not under it */
+body[data-season=christmas] .panel .stickH{padding-top:32px}
+@media (max-width:640px){
+  .sn-lights{height:18px}
+  .sn-lights i{width:5px;height:8px;margin-top:4px}
+  .sn-lights i:nth-child(odd){margin-top:6px}
+  .sn-lights i::before{left:1px;top:-3px;width:3px;height:3px}
+  .sn-lights i::after{left:2px;width:calc(100vw / 18);height:4px}
+  .sn-lights i:nth-child(n+19){display:none}
+  body[data-season=christmas] .panel .stickH{padding-top:20px}
+}
+
+/* halloween: webs in the corners, a spider on its thread, a ghost going by */
+.sn-web{position:absolute;left:0;top:0}
+.sn-web-r{position:absolute;right:0;top:0;transform:scaleX(-1)}
+.sn-web-r .sn-web{position:static}
+.sn-spider{position:absolute;right:34px;top:0;display:flex;flex-direction:column;align-items:center;
+  animation:sn-drop 9s ease-in-out infinite}
+.sn-spider i{width:1px;height:120px;background:#cfc9dd66}
+.sn-top > .sn-ghost{position:absolute;left:12px;top:44vh;opacity:.55;animation:sn-bob 5s ease-in-out infinite}
+
+.sn-corner{position:absolute;top:8px}
+.sn-corner.r{right:8px}
+
+/* chinese new year: lanterns from the top corners */
+.sn-hang{position:absolute;top:0;display:flex;gap:4px;align-items:flex-start}
+.sn-hang.l{left:8px}.sn-hang.r{right:8px}
+.sn-lant{transform-origin:50% 0;animation:sn-swing 4.2s ease-in-out infinite}
+.sn-hang svg:nth-child(2){margin-top:-8px;transform:scale(.72);transform-origin:top;animation:none}
+
+/* the corners are only free where the page leaves margins */
+@media (max-width:1240px){
+  .sn-hang svg:nth-child(2),.sn-corner,.sn-top > .sn-ghost{display:none}
+  .sn-hang svg{width:28px;height:51px}
+  .sn-hang.l{left:0}.sn-hang.r{right:0}
+  .sn-web{width:64px;height:64px}
+  .sn-spider{right:2px}.sn-spider i{height:80px}
+}
+@media (max-width:640px){
+  .sn-hello{display:none}
+}
+
+@keyframes sn-blink{50%{opacity:.35}}
+@keyframes sn-drop{0%,100%{transform:translateY(-70px)}45%,60%{transform:translateY(0)}}
+@keyframes sn-bob{50%{transform:translateY(-10px)}}
+@keyframes sn-swing{0%,100%{transform:rotate(-4deg)}50%{transform:rotate(4deg)}}
+/* ---- shared pieces of the drawings ---------------------------------------- */
+.sn-top svg,.sn-mark svg{stroke:none;stroke-width:1;fill:#000;stroke-linecap:butt;stroke-linejoin:miter}
+.HH{position:relative}
+.sn-moon{position:absolute;left:28px;top:130px;line-height:0;opacity:.9;filter:drop-shadow(0 0 18px #f3d98b55)}
+.sn-peek{position:fixed;display:flex;gap:6px;animation:sn-peek 7s linear infinite;opacity:0}
+.sn-peek i{width:7px;height:5px;border-radius:50%;background:#ffb02e}
+
+.sn-count{position:fixed;inset:0;display:grid;place-items:center;font-size:36vh;font-weight:500;color:var(--ac);
+  font-variant-numeric:tabular-nums;opacity:.85}
+.sn-sun{position:absolute;left:20px;top:96px;line-height:0}
+.sn-rays{transform-origin:48px 48px;animation:sn-turn 40s linear infinite}
+
+/* ---- the sign-in page ----------------------------------------------------- */
+.card .mk{position:relative}
+.card .sn-mark{left:-13px;top:-17px}
+.sn-mark svg{width:28px;height:28px}
+.card .sn-hello{margin:12px 0 0}
+
+@media (max-width:1240px){
+  .sn-moon{left:auto;right:6px;top:84px;opacity:.35;transform:scale(.6);transform-origin:top right}
+  .sn-sun{left:-30px;top:-30px;opacity:.5}
+  .sn-peek{display:none}
+}
+@media (max-width:640px){
+  .card .sn-hello{display:inline-flex}
+  /* what hangs from the top belongs to the header here: it scrolls away with
+     it instead of lying over the page */
+  .sn-top{position:absolute}
+  .sn-spider i{height:30px}
+  /* the moon and the sun sit in the header's empty middle; in the corner they
+     read as a lit button on the menu */
+  .sn-moon{left:84px;right:auto;top:20px;opacity:.85;transform:scale(.46);transform-origin:top left}
+  .sn-sun{left:80px;top:14px;opacity:.85;transform:scale(.5);transform-origin:top left}
+}
+
+@keyframes sn-peek{0%,62%,100%{opacity:0}66%,78%{opacity:1}72%{opacity:0}}
+@keyframes sn-turn{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){
+  .sn-top *{animation:none!important;transition:none!important}
+}

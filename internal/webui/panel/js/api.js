@@ -37,7 +37,25 @@ async function refusal(r) {
   return e;
 }
 
-async function get(path) {
+/* Reads still on their way, so a screen can wait for them before it shows
+   itself, and for what those lead to. The two polled reads are not counted:
+   they are always somewhere in flight on a slow link, and what they hold is
+   already on the page. */
+const reading = new Set();
+function track(p) {
+  reading.add(p);
+  const done = () => reading.delete(p);
+  p.then(done, done);
+  return p;
+}
+export async function reads() {
+  await Promise.allSettled([...reading]);
+  await Promise.allSettled([...reading]);
+}
+
+const get = path => track(read(path));
+
+async function read(path) {
   const r = await fetch(at(path), { cache: 'no-store' });
   if (!r.ok) throw await refusal(r);
   return r.json();
@@ -57,8 +75,8 @@ async function post(path, body) {
 }
 
 /* ---- CLI: Manage → Status ------------------------------------------------ */
-export const stats   = () => get('/api/stats');
-export const tunnels = () => get('/api/tunnels');
+export const stats   = () => read('/api/stats');
+export const tunnels = () => read('/api/tunnels');
 
 /* ---- CLI: Manage → Manage Tunnels ---------------------------------------- */
 export const tunnelAction = (name, action, extra = {}) =>
@@ -172,7 +190,8 @@ export const linkTestRun = name =>
    end === 'peer' asks the managed server holding the other end. A tunnel is one
    thing in two places and its log is not: half of what went wrong is on the
    other machine, and reading it used to mean logging into it. */
-export const logs = async (name, end) => {
+export const logs = (name, end) => track(readLog(name, end));
+const readLog = async (name, end) => {
   const url = '/api/logs?name=' + encodeURIComponent(name) + (end === 'peer' ? '&end=peer' : '');
   // at(), like every other call here. It read the route directly and so asked
   // the root of the origin, which is the one address the panel does not answer
@@ -193,7 +212,7 @@ export const confHistory = name =>
   get('/api/confhist?name=' + encodeURIComponent(name));
 export const confRestore = (name, at) => post('/api/confhist/restore', { name, at });
 
-/* ---- CLI: 4 Backup & Restore --------------------------------------------- */
+/* ---- CLI: 9 Backup & Restore --------------------------------------------- */
 /* A download is a navigation rather than a fetch, so it does not go through
    get/post — which is exactly how it came to be the one address in this file
    written without at(). Both Download buttons pointed at /api/backup/export on
@@ -247,7 +266,7 @@ export const panelCertRead = () => get('/api/panelcert');
 export const panelCert   = ({ mode, domain = '', email = '', certFile = '', keyFile = '' }) =>
   post('/api/panelcert', new URLSearchParams({ mode, domain, email, certFile, keyFile }));
 
-/* ---- CLI: 7 Telegram Bot ------------------------------------------------- */
+/* ---- CLI: 6 Telegram Bot ------------------------------------------------- */
 export const telegram     = () => get('/api/telegram');
 /* Form-encoded, because the handler reads r.FormValue. It was posting JSON, so
    every key arrived empty and applyTelegramForm kept the values it already had
@@ -272,7 +291,7 @@ export const channel      = () => get('/api/channel');
 export const setChannel   = beta =>
   post('/api/channel', new URLSearchParams({ channel: beta ? 'beta' : 'stable' }));
 
-/* ---- CLI: 0 Connection Test --------------------------------------------- */
+/* ---- CLI: 4 Connection Test --------------------------------------------- */
 /* The Iran side of a test: start it, read how it is going, stop it. The kharej
    side is the one line the state carries in `command`. */
 export const connTest = () => get('/api/conntest');
@@ -306,7 +325,7 @@ export const setTunnelQuota = (name, limit) =>
 /* Sets what the tunnel has used back to zero (#106). It restarts the tunnel. */
 export const resetTunnelUsage = name => post('/api/tunnel/quota', new URLSearchParams({ name, reset: '1' }));
 
-/* ---- CLI: 4 Backup & Restore — the archives kept on this server ---------- */
+/* ---- CLI: 9 Backup & Restore — the archives kept on this server ---------- */
 export const backups = () => get('/api/backups');
 const backupPost = form => post('/api/backups', new URLSearchParams(form));
 export const backupCreate = () => backupPost({ action: 'create' });

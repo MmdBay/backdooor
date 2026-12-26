@@ -6,6 +6,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/backpack/backpack/internal/plain/core"
 	"github.com/backpack/backpack/internal/web"
@@ -61,6 +62,19 @@ func (c LocalTCPConn) drop() {
 	c.conn.Close()
 }
 
+// requeue puts c back for another session to carry. It reports false, having
+// dropped c, when the queue has filled since: a blocking send here could wait
+// on itself.
+func requeue(queue chan LocalTCPConn, c LocalTCPConn) bool {
+	select {
+	case queue <- c:
+		return true
+	default:
+		c.drop()
+		return false
+	}
+}
+
 // relay carries c over tunnel until either side ends.
 func (c LocalTCPConn) relay(ctx context.Context, proxyProtocol bool, tunnel net.Conn, logger *logrus.Logger, usage *web.Usage, sniffer bool) {
 	if c.udp != nil {
@@ -81,6 +95,14 @@ type LocalAcceptUDPConn struct {
 	// IsCongested is set from the flow's reader and read by the listener;
 	// atomic for that, not a plain bool.
 	IsCongested atomic.Bool
+	// active is when the flow last carried a datagram, in Unix nanoseconds.
+	active atomic.Int64
+}
+
+func (f *LocalAcceptUDPConn) touch() { f.active.Store(time.Now().UnixNano()) }
+
+func (f *LocalAcceptUDPConn) quietFor() time.Duration {
+	return time.Duration(time.Now().UnixNano() - f.active.Load())
 }
 
 // netControl is a generation's control connection. Set by the handshake and

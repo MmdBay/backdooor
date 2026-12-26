@@ -1,4 +1,4 @@
-/* Manage — three of the menu's Manage tools, on one page.
+/* Manage — everything about this server that is not a tunnel, on one page.
  *
  *   Auto Refresh     every tunnel restarted on a schedule, counted down to
  *   Built-in Proxy   a SOCKS5 or HTTP backend, wired to a tunnel's port
@@ -11,10 +11,11 @@
  * CLI: main menu → 3 Manage.
  */
 
-import { $, esc, copyText, flashCopied } from '../lib/dom.js';
+import { $, esc, copyText, flashCopied, delegate } from '../lib/dom.js';
 import { bytes, ago } from '../lib/format.js';
 import * as api from '../api.js';
 import * as store from '../store.js';
+import * as router from '../router.js';
 import { toast, oops } from '../ui/toast.js';
 import { confirmBox } from '../ui/confirm.js';
 import { tuningBlock, highConcurrencyText } from '../lib/tuning.js';
@@ -33,6 +34,17 @@ const I = {
   term: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9l3 3-3 3"/><path d="M12.5 15H17"/></svg>',
   link: '<svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></svg>',
 };
+
+/* The pages that open over this one. Each is also reached from somewhere else
+   — the overview, the header's bell — and all of them are here. */
+const DOORS = [
+  { to: '/settings', label: 'Settings', note: 'Panel, Telegram, sign-in' },
+  { to: '/maintenance', label: 'Maintenance', note: 'Updates, backups, restore points' },
+  { to: '/health', label: 'Health check', note: 'Problems and their fixes' },
+  { to: '/alerts', label: 'Alerts', note: 'What needs looking at' },
+  { to: '/support', label: 'Support', note: 'Where to ask' },
+];
+const group = title => `<div class="sectitle"><h3>${title}</h3><div class="ln"></div></div>`;
 
 /* ---- Auto Refresh -------------------------------------------------------- */
 const CHOICES = [0, 6, 12, 24, 48];
@@ -60,21 +72,21 @@ function refreshCard(r) {
   const custom = h && !CHOICES.includes(h);
   const every = h <= 0 ? '' : h < 24 ? `every ${h} h` : h === 24 ? 'daily' : `every ${h / 24} days`;
   return `<div class="tl-card mg-tool mg-sq" id="mgRefresh">
-    <div class="mg-h"><span class="ic">${I.clock}</span><div><b>Auto Refresh</b><small>Restart every tunnel on a schedule</small></div>
-      <span class="tl-pill ${h ? 'ok' : ''}"><i></i>${h ? every : 'off'}</span></div>
+    <div class="mg-h"><span class="ic">${I.clock}</span><div><b>Auto Refresh</b><small>Restart on a schedule</small></div>
+      <span class="tl-pill ${h ? 'ok' : ''}"><i></i>${h ? every : 'Off'}</span></div>
     <div class="ar-hero ${h ? 'on' : 'off'}">
       ${dayRing(h)}
       <div class="ar-read">
-        ${h ? `<small>next restart in</small><b id="arLeft">--:--:--</b>
+        ${h ? `<small>Next restart in</small><b id="arLeft">--:--:--</b>
           <span class="ar-at">${esc(serverTime(r))}</span>`
-          : `<b class="off">Off</b><small>tunnels restart only when you do it</small>`}
+          : `<b class="off">Off</b><small>Only when you do it</small>`}
       </div>
     </div>
     <div class="ar-pick">
       <div class="tl-chips" id="arPick">${CHOICES.map(c =>
         `<button type="button" data-h="${c}" class="${c === h && !custom ? 'on' : ''}">${c ? c + ' h' : 'Off'}</button>`).join('')}
         <label class="ar-custom ${custom ? 'on' : ''}"><input id="arHours" type="number" min="1" max="720" value="${custom ? h : ''}" placeholder="custom"><span>h</span></label></div>
-      <p class="tl-hint dim">${h ? `At ${esc(slots(h))} on the server's clock.` : 'Pick an interval and cron takes it from there.'} Above a day, cron counts whole days — 36 becomes 24.</p>
+      <p class="tl-hint dim">${h ? `At ${esc(slots(h))} on the server's clock.` : 'Pick an interval.'} Over a day rounds to whole days.</p>
     </div>
   </div>`;
 }
@@ -118,21 +130,21 @@ function proxyCard(p, test) {
   const where = proxyWhere || (tunnels.length ? 'tunnel' : 'here');
   const on = p.enabled && p.running;
   const state = on ? ['ok', `${p.type === 'http' ? 'HTTP' : 'SOCKS5'} on :${p.port}`]
-    : p.enabled ? ['er', 'enabled, not running'] : ['', 'off here'];
+    : p.enabled ? ['er', 'Enabled, not running'] : ['', 'Off here'];
   const seg = `<div class="tl-seg px-where" id="pxWhere">
-      <button type="button" data-w="tunnel" class="${where === 'tunnel' ? 'on' : ''}">Through a tunnel<small>proxy on the kharej</small></button>
+      <button type="button" data-w="tunnel" class="${where === 'tunnel' ? 'on' : ''}">Through a tunnel<small>Proxy on the kharej</small></button>
       <button type="button" data-w="here" class="${where === 'here' ? 'on' : ''}">On this server<small>127.0.0.1 here</small></button></div>`;
   const typeSeg = `<div class="tl-seg" id="pxType">
       <button type="button" data-t="socks5" class="${type === 'socks5' ? 'on' : ''}">SOCKS5<small>most apps, UDP too</small></button>
-      <button type="button" data-t="http" class="${type === 'http' ? 'on' : ''}">HTTP<small>browsers</small></button></div>`;
+      <button type="button" data-t="http" class="${type === 'http' ? 'on' : ''}">HTTP<small>Browsers</small></button></div>`;
   const auth = `<label class="tl-f"><span>Username <em>optional</em></span><input id="pxUser" type="text" value="${esc(where === 'here' ? p.username || '' : '')}" autocomplete="off" spellcheck="false"></label>
       <label class="tl-f"><span>Password</span><input id="pxPass" type="password" placeholder="${where === 'here' && p.hasPassword ? 'unchanged' : 'with a username'}" autocomplete="new-password"></label>`;
 
   let body;
   if (where === 'tunnel') {
     body = !tunnels.length
-      ? `<div class="px-empty">${I.link}<b>No reverse tunnel on this server yet</b>
-          <small>Add one from Tunnels, then come back and hang a proxy off it.</small></div>`
+      ? `<div class="px-empty">${I.link}<b>No reverse tunnel yet</b>
+          <small>Add one from Tunnels.</small></div>`
       : `${typeSeg}
         <div class="tl-grid px-grid">
           <label class="tl-f wide"><span>Tunnel</span>
@@ -146,7 +158,7 @@ function proxyCard(p, test) {
         </div>
         ${wired ? `<div class="px-done">
             <div class="px-done-h"><i></i><b>${esc(wired.tunnel)} now forwards :${wired.pub} to the proxy</b></div>
-            <span class="tl-meta">Last step — run this on the kharej of that tunnel, as root:</span>
+            <span class="tl-meta">On that kharej, as root:</span>
             <div class="ct-cmd"><span class="pr">${I.term}</span><code id="pxCmd">${esc(wired.cmd)}</code>
               <button class="tl-btn" data-copy="#pxCmd">${I.copy}<span>Copy</span></button></div>
           </div>` : ''}
@@ -159,9 +171,9 @@ function proxyCard(p, test) {
         <label class="tl-f wide"><span>Port</span><input id="pxPort" type="number" min="1" max="65535" value="${p.port || ''}" placeholder="e.g. 1085"></label>
         ${auth}
       </div>
-      ${p.port ? `<div class="px-map"><span>Forward a tunnel port to it</span>
+      ${p.port ? `<div class="px-map"><span>Forward a port</span>
         <code id="pxMap">443=127.0.0.1:${p.port}</code><button class="tl-btn ghost sm" data-copy="#pxMap">${I.copy}<span>Copy</span></button></div>` : ''}
-      ${!p.username && on ? '<div class="tl-note wr">No username — anyone who reaches the forwarded port can use it.</div>' : ''}
+      ${!p.username && on ? '<div class="tl-note wr">No username — anyone with the port can use it.</div>' : ''}
       ${test ? `<div class="px-test ${test.ok ? 'ok' : 'er'}"><i></i><span><b>${test.ok ? 'Working' : 'Not working'}</b> — ${esc(test.detail)}${test.ms ? ` · ${test.ms} ms` : ''}</span></div>` : ''}
       <span class="sp"></span>
       <div class="tl-actions">
@@ -171,9 +183,9 @@ function proxyCard(p, test) {
         <button class="tl-btn solid" id="pxSave">${p.enabled ? 'Save' : 'Enable'}</button></div>`;
   }
   return `<div class="tl-card mg-tool mg-sq" id="mgProxy">
-    <div class="mg-h"><span class="ic">${I.proxy}</span><div><b>Built-in Proxy</b><small>SOCKS5 or HTTP behind a tunnel — nothing else to install</small></div>
+    <div class="mg-h"><span class="ic">${I.proxy}</span><div><b>Built-in Proxy</b><small>SOCKS5 / HTTP over a tunnel</small></div>
       <span class="tl-pill ${state[0]}"><i></i>${esc(state[1])}</span></div>
-    ${seg}${body}
+    ${seg}<div class="px-body">${body}</div>
   </div>`;
 }
 
@@ -193,13 +205,13 @@ function fileRows(files) {
       ${list.map((f, i) => `<div class="fl-row ${f.exists ? '' : 'gone'}">
         <span class="ic">${f.dir ? I.folder : I.file}</span>
         <span class="nm"><b>${esc(f.label)}</b><code id="fp-${g}-${i}">${esc(f.path)}</code></span>
-        <span class="meta">${!f.exists ? '<em>not present</em>'
+        <span class="meta">${!f.exists ? '<em>Not present</em>'
           : `${f.dir ? `${f.items} item${f.items === 1 ? '' : 's'}` : esc(bytes(f.size || 0))}${f.modified ? `<small>${esc(ago(f.modified))}</small>` : ''}`}</span>
         <button class="tl-btn ghost sm" data-copy="#fp-${g}-${i}" title="Copy the path">${I.copy}</button>
       </div>`).join('')}</div>`;
   }).join('');
   return (groups || '<p class="tl-hint">Nothing matches that.</p>')
-    + (missing && !q ? `<p class="tl-hint dim">${missing} not present — features not in use on this server.</p>` : '');
+    + (missing && !q ? `<p class="tl-hint dim">${missing} not present.</p>` : '');
 }
 
 /* ---- Server tuning ------------------------------------------------------- */
@@ -209,14 +221,16 @@ function tuneCard(t) {
   const block = tuningBlock(t);
   const dis = block ? 'disabled' : '';
   return `<div class="tl-card mg-tool mg-sq" id="mgTune">
-    <div class="mg-h"><span class="ic">${I.dice}</span><div><b>Server tuning</b><small>Kernel and socket settings for many connections</small></div>
+    <div class="mg-h"><span class="ic">${I.dice}</span><div><b>Server tuning</b><small>Tune for many connections</small></div>
       <span class="tl-pill ${t?.highConcurrency ? 'ok' : ''}"><i></i>${t?.highConcurrency ? 'high concurrency' : 'default'}</span></div>
     ${block ? `<p class="tl-hint dim">${esc(block)}</p>` : ''}
-    <div class="tl-note"><b>Optimize</b> BBR and fq, socket-buffer ceilings, file limits, and your tunnels' ports kept out of the source-port pool. A reboot finishes the file limits.</div>
-    <div class="tl-actions"><button type="button" class="tl-btn" id="tuneOpt" ${dis}>Apply optimizations</button></div>
-    <div class="tl-note"><b>High concurrency</b> ${esc(highConcurrencyText(t))}. Widens the source ports; every tunnel port stays reserved and no tunnel restarts.</div>
-    <div class="tl-actions"><button type="button" class="tl-btn" id="tuneHC" ${dis}>${t?.highConcurrency ? 'Restore the original range' : 'Turn on high concurrency'}</button></div>
-    <pre class="tl-out" id="tuneOut" hidden></pre>
+    <div class="mg-two">
+    <div><div class="tl-note"><b>Optimize</b> BBR, buffers, file limits. Reboot to finish.</div>
+    <div class="tl-actions"><button type="button" class="tl-btn" id="tuneOpt" ${dis}>Apply optimizations</button></div></div>
+    <div><div class="tl-note"><b>High concurrency</b> ${esc(highConcurrencyText(t))}. Widens source ports. No restarts.</div>
+    <div class="tl-actions"><button type="button" class="tl-btn" id="tuneHC" ${dis}>${t?.highConcurrency ? 'Restore the original range' : 'Turn on high concurrency'}</button></div></div>
+    </div>
+    <pre class="tl-out" id="tuneOut">What an action changes is listed here.</pre>
   </div>`;
 }
 
@@ -239,17 +253,25 @@ export function manageView(ctx) {
   const view = $('#view');
   view.innerHTML = `<div class="tl-page mg">
     <div class="sech2 tl-head"><h2>Manage</h2><span class="sp"></span></div>
-    <p class="tl-sub">The machine-level tools from the menu's Manage screen, each where you can see what it is doing.</p>
-    <div class="mg-grid" id="mgGrid"><div class="tl-card tl-loading">Reading this server…</div></div>
-    <div class="mg-grid mg-insight" id="mgInsight"></div>
+    
+    <div class="mg-doors">${DOORS.map(d =>
+      `<button type="button" class="mg-door" data-to="${d.to}"><b>${d.label}</b><small>${d.note}</small></button>`).join('')}</div>
+    ${group('Tunnels')}
+    <div class="mg-grid" id="mgGrid"><div class="tl-card mg-sq tl-loading">Reading this server…</div><div class="tl-card mg-sq tl-loading"></div></div>
+    ${group('Watch')}
+    <div class="mg-grid" id="mgInsight"></div>
+    ${group('This server')}
+    <div class="mg-grid" id="mgHost"></div>
   </div>`;
   mountInsight($('#mgInsight', view));
   const grid = $('#mgGrid', view);
+  const host = $('#mgHost', view);
   let st = null, test = null, skew = 0, tick = null, reading = false;
 
   const paint = () => {
     if (!st) return;
-    grid.innerHTML = refreshCard(st.refresh || {}) + proxyCard(st.proxy || {}, test) + tuneCard(st.tuning) + filesCard(st.files || []);
+    grid.innerHTML = refreshCard(st.refresh || {}) + proxyCard(st.proxy || {}, test);
+    host.innerHTML = tuneCard(st.tuning) + filesCard(st.files || []);
     paintClock();
   };
   const repaintProxy = () => {
@@ -310,9 +332,9 @@ export function manageView(ctx) {
     const on = st.tuning?.highConcurrency;
     const action = b.id === 'tuneOpt' ? 'optimize' : on ? 'restore' : 'highconc';
     const ask = {
-      optimize: { title: 'Apply the network optimizations?', body: 'BBR, buffers and file limits are written to the system settings. Tunnels keep running; a reboot finishes the file limits.', go: 'Apply' },
-      highconc: { title: 'Turn on high concurrency?', body: 'The source-port range is widened for a server carrying very many connections. Every port a tunnel listens on stays reserved, and no tunnel restarts.', go: 'Turn on' },
-      restore: { title: 'Restore the original port range?', body: 'The source ports, reservations and busy-poll settings go back to what they were.', go: 'Restore' },
+      optimize: { title: 'Apply the network optimizations?', body: 'Changes system settings. Reboot to finish.', go: 'Apply' },
+      highconc: { title: 'Turn on high concurrency?', body: 'Widens source ports. No tunnel restarts.', go: 'Turn on' },
+      restore: { title: 'Restore the original port range?', body: 'Back to the original port settings.', go: 'Restore' },
     }[action];
     if (!await confirmBox(ask)) return;
     b.disabled = true;
@@ -323,21 +345,19 @@ export function manageView(ctx) {
       if (c) c.outerHTML = tuneCard(st.tuning);
       const out = $('#tuneOut', view);
       if (out && (r.lines?.length || r.reserved)) {
-        out.hidden = false;
         out.textContent = r.lines?.length ? r.lines.join('\n') : `Reserved ports: ${r.reserved}`;
       }
       toast(action === 'restore' ? 'The original port range is back.' : action === 'highconc' ? 'High concurrency is on.' : 'The optimizations are applied.');
     } catch (e) { oops(e); b.disabled = false; }
   };
 
-  view.addEventListener('click', async ev => {
-    const b = ev.target.closest('button');
-    if (!b || !view.contains(b)) return;
+  const offClick = delegate(view, 'click', 'button', async (ev, b) => {
     if (b.id === 'tuneOpt' || b.id === 'tuneHC') { tune(b); return; }
+    if (b.dataset.to) { router.go(b.dataset.to); return; }
     if (b.dataset.copy) {
       const ok = await copyText($(b.dataset.copy, view)?.textContent.trim() || '');
       flashCopied(b.querySelector('span') || b, ok);
-      if (!ok) toast('The browser would not copy it — select it and copy by hand.', true);
+      if (!ok) toast('Copy failed — copy it by hand.', true);
       return;
     }
     if (b.dataset.h !== undefined) { setHours(Number(b.dataset.h)); return; }
@@ -361,7 +381,7 @@ export function manageView(ctx) {
     if (b.id === 'pxWire') { wire(b); return; }
     if (b.id === 'pxSave') {
       const port = Number($('#pxPort', view)?.value);
-      if (!port) { toast('Choose the port the proxy listens on.', true); return; }
+      if (!port) { toast('Choose the proxy port.', true); return; }
       b.disabled = true;
       try {
         st.proxy = await api.proxyEnable({
@@ -376,7 +396,7 @@ export function manageView(ctx) {
       return;
     }
     if (b.id === 'pxOff') {
-      if (!await confirmBox({ title: 'Disable the built-in proxy?', body: 'Ports forwarded to it stop working until it’s enabled again.', go: 'Disable' })) return;
+      if (!await confirmBox({ title: 'Disable the built-in proxy?', body: 'Its forwarded ports stop working.', go: 'Disable' })) return;
       try { st.proxy = await api.proxyDisable(); test = null; repaintProxy(); toast('The proxy is off.'); } catch (e) { oops(e); }
       return;
     }
@@ -395,8 +415,8 @@ export function manageView(ctx) {
     const pub = Number($('#pxPub', view)?.value), port = Number($('#pxPort', view)?.value);
     const user = $('#pxUser', view)?.value.trim() || '', pass = $('#pxPass', view)?.value || '';
     if (!t) { toast('Choose the tunnel.', true); return; }
-    if (!pub || !port) { toast('Give both ports: the one users connect to, and the proxy’s on the kharej.', true); return; }
-    if (!!user !== !!pass) { toast('Give both a username and a password, or neither.', true); return; }
+    if (!pub || !port) { toast('Give both ports.', true); return; }
+    if (!!user !== !!pass) { toast('Give username and password, or neither.', true); return; }
     const have = String(t.ports || '').split(',').map(x => x.trim()).filter(Boolean);
     if (have.some(x => x.split('=')[0].split(':').pop() === String(pub))) {
       toast(`${name} already forwards port ${pub}.`, true); return;
@@ -413,15 +433,12 @@ export function manageView(ctx) {
     } catch (e) { oops(e); b.disabled = false; }
   }
 
-  view.addEventListener('change', ev => {
-    if (ev.target.id === 'arHours') {
-      const h = Number(ev.target.value);
-      if (h > 0) setHours(h);
-    }
+  const offChange = delegate(view, 'change', '#arHours', (ev, box) => {
+    const h = Number(box.value);
+    if (h > 0) setHours(h);
   });
-  view.addEventListener('input', ev => {
-    if (ev.target.id !== 'flQ') return;
-    fileQuery = ev.target.value;
+  const offInput = delegate(view, 'input', '#flQ', (ev, box) => {
+    fileQuery = box.value;
     // Searching is looking: the list opens for it.
     if (fileQuery && !filesOpen) {
       filesOpen = true;
@@ -433,5 +450,5 @@ export function manageView(ctx) {
 
   tick = setInterval(paintClock, 1000);
   load();
-  ctx.setTeardown(() => clearInterval(tick));
+  ctx.setTeardown(() => { clearInterval(tick); offClick(); offChange(); offInput(); });
 }

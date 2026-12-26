@@ -329,8 +329,8 @@ type ServerConfig struct {
 	// MuxSession is how many multiplexed sessions the tunnel keeps open. Only the
 	// mux transports read it; a preset fills it in.
 	MuxSession int `toml:"mux_session"`
-	// MuxVersion is the smux protocol version. Negotiated with the peer, so the
-	// two ends may differ and the lower wins.
+	// MuxVersion is the smux protocol version. On tcpmux, wsmux and wssmux both
+	// ends must name the same one; elsewhere it is negotiated and the lower wins.
 	MuxVersion int `toml:"mux_version"`
 	// MaxFrameSize caps one smux frame, in bytes. Filled from a preset.
 	MaxFrameSize int `toml:"mux_framesize"`
@@ -461,7 +461,7 @@ type ServerConfig struct {
 	// Embedded so the pck_* keys sit at the top level too. Only used when
 	// transport = "pck".
 	PckConfig
-	// Embedded so encryption, splash and shadow_sni sit at the top level too.
+	// Embedded so encryption, splash and chameleon sit at the top level too.
 	// Used by the stream transports only.
 	EncryptionConfig
 	// Embedded so speed and stripe_conns sit at the top level too. Used by
@@ -567,8 +567,8 @@ type ClientConfig struct {
 	// MuxSession is how many multiplexed sessions the tunnel keeps open. Only the
 	// mux transports read it; a preset fills it in.
 	MuxSession int `toml:"mux_session"`
-	// MuxVersion is the smux protocol version. Negotiated with the peer, so the
-	// two ends may differ and the lower wins.
+	// MuxVersion is the smux protocol version. On tcpmux, wsmux and wssmux both
+	// ends must name the same one; elsewhere it is negotiated and the lower wins.
 	MuxVersion int `toml:"mux_version"`
 	// MaxFrameSize caps one smux frame, in bytes. Filled from a preset.
 	MaxFrameSize int `toml:"mux_framesize"`
@@ -701,7 +701,7 @@ type ClientConfig struct {
 	// Embedded so the pck_* keys sit at the top level too. Only used when
 	// transport = "pck".
 	PckConfig
-	// Embedded so encryption, splash and shadow_sni sit at the top level too.
+	// Embedded so encryption, splash and chameleon sit at the top level too.
 	// Used by the stream transports only.
 	EncryptionConfig
 	// Embedded so speed and stripe_conns sit at the top level too. Used by

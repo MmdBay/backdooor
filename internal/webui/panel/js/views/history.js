@@ -6,7 +6,7 @@
  */
 
 import { $$, esc } from '../lib/dom.js';
-import { bytes, kindLabel, flag } from '../lib/format.js';
+import { bytes, kindLabel, flagMark } from '../lib/format.js';
 import * as api from '../api.js';
 import * as store from '../store.js';
 import { openScreen } from '../ui/screen.js';
@@ -127,14 +127,18 @@ export async function historyView(ctx) {
     pick: '.dlg',
     bind: async (root, close) => {
       const fl = root.querySelector('.dh .fl');
-      if (fl) fl.textContent = flag(t?.peerCountry) || '·';
+      if (fl) fl.innerHTML = flagMark(t);
       const ttl = root.querySelector('.dh .ttl > div');
       if (ttl) ttl.textContent = 'History · ' + name;
       const sub = root.querySelector('.dh .ttl small');
       if (sub && t) sub.textContent = kindLabel(t) + ' · sampled every five minutes';
 
       let data;
-      try { data = await api.history(name); } catch (e) { return oops(e); }
+      try { data = await api.history(name); } catch (e) {
+        const panes = root.querySelector('.panes');
+        if (panes) panes.textContent = 'Could not read history.';
+        return oops(e);
+      }
 
       /* Fewer than two samples and there is no rate to draw at all. */
       if (data.collecting) {
@@ -153,9 +157,7 @@ export async function historyView(ctx) {
         const body = root.querySelector('.panes') || root;
         body.innerHTML = `<div class="coll7"><div class="rings"><i></i><i></i><i></i></div>
           <b>Still collecting</b>
-          <span>The monitor samples every tunnel every five minutes. Two samples are needed
-          before there is a rate to draw, so the first chart appears about ten minutes after a
-          tunnel is added.</span></div>`;
+          <span>First chart in about 10 minutes.</span></div>`;
         return;
       }
 

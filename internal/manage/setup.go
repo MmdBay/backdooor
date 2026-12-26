@@ -322,7 +322,7 @@ func setupManagedCarrierWithProbe(s *TunnelSpec, chosen, public, host string, pr
 	}
 	tui.StopIfInputGone()
 	// Each helper keeps the encryption it can carry inside it, and no splash.
-	n.Encryption.Splash, n.Encryption.ShadowSNI = false, ""
+	n.Encryption.Splash = false
 	n.SetEncryption(n.Encryption.EncryptionMode())
 	if err := validateManagedSpec(n); err != nil {
 		tui.Error("HTTPS configuration: " + err.Error())
@@ -819,17 +819,23 @@ func askProxyProtocol(s *TunnelSpec) {
 
 // uniqueName ensures the chosen name is valid and not already taken.
 func uniqueName(name string) string {
+	free := ""
 	for {
 		switch {
 		case !validName(name):
 			tui.Warn(fmt.Sprintf("Invalid Name %q — Letters, Digits, Dots, Dashes (Max 40).", name))
 		case fileExists(app.ConfigPath(name)):
 			tui.Warn(fmt.Sprintf("%q Already Exists.", name))
+			free = freeNativeName(name)
 		default:
 			return name
 		}
 		tui.StopIfInputGone()
-		name = tui.Prompt("Another Name: ")
+		if free == "" {
+			name = tui.Prompt("Another Name: ")
+		} else {
+			name = tui.PromptDefault("Another Name", free)
+		}
 	}
 }
 

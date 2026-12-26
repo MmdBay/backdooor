@@ -1,6 +1,6 @@
 /* Settings: panel access, security, the bot, and the release channel.
  *
- * CLI: 5 Web Panel, 7 Telegram Bot, 8 Update → Release channel.
+ * CLI: 5 Web Panel, 6 Telegram Bot, 8 Update → Release channel.
  */
 
 import { $$, el, esc, dialogSubtitle, copyText, flashCopied } from '../lib/dom.js';
@@ -57,30 +57,31 @@ function fill(root, values, prefix = '') {
   }
 }
 
+/* Every line is written, always.
+ *
+ * This used to skip the write when it had nothing to say — `if (line && text)`
+ * — and what is underneath is not blank. It is the preview's own sample text,
+ * drawn by whoever designed the screen: "2FA on · 2 devices" on a panel with
+ * no two-factor at all, and "Connected" for a bot that was never configured.
+ * So the one case where the panel knew least was the case where it made the
+ * most confident claim, and an operator whose session list failed to load was
+ * told about two devices that do not exist.
+ *
+ * A line with no data says so. "Could not be read" is worth more than a
+ * plausible sentence. */
+function say(root, label, text) {
+  for (const b of root.querySelectorAll('b')) {
+    if (b.textContent.trim() !== label) continue;
+    const line = b.nextElementSibling;
+    if (line) line.textContent = text || 'could not be read';
+    return b;
+  }
+}
+
 /* The rail's one-line summaries and the version list were drawn with example
    values. They are rewritten from what the server reports, because a summary
    that is decoration is a summary that lies the first time something changes. */
-function summarise(root, { tg, ses, ab, upd, cert }) {
-  /* Every line is written, always.
-   *
-   * This used to skip the write when it had nothing to say — `if (line && text)`
-   * — and what is underneath is not blank. It is the preview's own sample text,
-   * drawn by whoever designed the screen: "2FA on · 2 devices" on a panel with
-   * no two-factor at all, and "Connected" for a bot that was never configured.
-   * So the one case where the panel knew least was the case where it made the
-   * most confident claim, and an operator whose session list failed to load was
-   * told about two devices that do not exist.
-   *
-   * A line with no data says so. "Could not be read" is worth more than a
-   * plausible sentence. */
-  const say = (label, text) => {
-    for (const b of root.querySelectorAll('b')) {
-      if (b.textContent.trim() !== label) continue;
-      const line = b.nextElementSibling;
-      if (line) line.textContent = text || 'could not be read';
-      return b;
-    }
-  };
+function summarise(root, { tg, ses, ab, cert }) {
   /* The port and the certificate, from the endpoint that knows both.
    *
    * It read stats.panelPort, and the stats payload has no such field — it never
@@ -90,14 +91,14 @@ function summarise(root, { tg, ses, ab, upd, cert }) {
    * browser and plain http to itself, and the port it is actually served on is
    * the one an operator needs when they are about to change it. */
   const certLabel = { acme: "Let's Encrypt", self: 'self-signed HTTPS', http: 'plain HTTP', own: 'own certificate' };
-  say('Panel access', cert
+  say(root, 'Panel access', cert
     ? [cert.port ? 'Port ' + cert.port : null, certLabel[cert.mode] || null]
       .filter(Boolean).join(' · ')
     : '');
-  say('Security', ses
+  say(root, 'Security', ses
     ? `${ses.length} signed-in device${ses.length === 1 ? '' : 's'}`
     : '');
-  say('Telegram bot', tg ? (tg.configured ? 'Connected' : 'Not configured') : '');
+  say(root, 'Telegram bot', tg ? (tg.configured ? 'Connected' : 'Not configured') : '');
   /* The rail is one short line per group; a full sentence wraps and pushes the
      rest of the list down, so the summary is the fact, not the explanation. */
   const when = t => {
@@ -107,12 +108,14 @@ function summarise(root, { tg, ses, ab, upd, cert }) {
     if (gap < 2 * day) return 'yesterday ' + d.toTimeString().slice(0, 5);
     return `${Math.floor(gap / day)} days ago`;
   };
-  say('Backup', ab ? (ab.last ? when(ab.last) : (ab.enabled ? 'weekly, none taken yet' : 'off')) : '');
-  const tag = upd?.summary?.match(/v?[\d.]+/)?.[0];
-  const u = say('Update', upd ? (upd.available && tag ? `${tag} available` : 'up to date') : '');
+  say(root, 'Backup', ab ? (ab.last ? when(ab.last) : (ab.enabled ? 'weekly, none taken yet' : 'off')) : '');
+}
+
+function summariseUpdate(root, upd) {
+  const tag = upd?.summary?.match(/v?\d+(?:\.\d+)+/)?.[0];
+  const u = say(root, 'Update', !upd || upd.error ? '' : (upd.available && tag ? `${tag} available` : 'up to date'));
   if (u) {
-    /* The dot sits inside the label itself (.flag2), and it was drawn lit on
-       every server whether or not anything was out. */
+    /* The dot sits inside the label itself (.flag2). */
     const dot = u.querySelector('.flag2') || u.parentElement?.querySelector('.dot, .badge');
     if (dot) dot.hidden = !upd?.available;
   }
@@ -123,10 +126,13 @@ export function settingsView(ctx) {
     pick: '.dlg',
     bind: async (root, close) => {
       dialogSubtitle(root, store.get().stats,
-        'changes apply as you make them');
-      const [tg, ch, ses, ab, upd, cert] = await Promise.allSettled([
+        '');
+      /* Asking GitHub is the slow part, from Iran by many seconds, so nothing
+         else on the screen waits for it. */
+      const updCheck = api.updateCheck().catch(() => null);
+      const [tg, ch, ses, ab, cert] = await Promise.allSettled([
         api.telegram(), api.channel(), api.sessions(),
-        api.autoBackup(), api.updateCheck(), api.panelCertRead(),
+        api.autoBackup(), api.panelCertRead(),
       ]);
       const val = r => (r.status === 'fulfilled' ? r.value : null);
       /* The faces of the switches and menus are set from these at the end of
@@ -158,7 +164,7 @@ export function settingsView(ctx) {
       if (tg.status === 'fulfilled') fill(root, tg.value);
       if (ch.status === 'fulfilled') fill(root, ch.value);
       summarise(root, {
-        tg: val(tg), ses: val(ses), ab: val(ab), upd: val(upd), cert: val(cert),
+        tg: val(tg), ses: val(ses), ab: val(ab), cert: val(cert),
       });
 
       /* ---- Two-factor sign-in ----
@@ -182,7 +188,7 @@ export function settingsView(ctx) {
           + `<input id="${id}" type="password" placeholder="Panel password"></div>`;
 
         const showCodes = codes => `<pre class="tokout">${esc(codes.join('\n'))}\n\n`
-          + `Keep these off this server. Each signs you in once; they are the way back if the phone is gone.</pre>`;
+          + `Keep off this server. Each works once.</pre>`;
 
         const draw = st => {
           if (st.enabled) {
@@ -196,11 +202,9 @@ export function settingsView(ctx) {
             return;
           }
           host.innerHTML = `<div class="gl2">Two-factor sign-in</div>
-            <p class="hint" style="margin:0 0 10px">This panel is root on this machine and one
-              password opens it. A code from an authenticator app is the second thing somebody
-              would have to have.</p>
+            <p class="hint" style="margin:0 0 10px">Add a second step with an authenticator app.</p>
             <div class="arow"><div class="tx"><b>Off</b>
-              <span>The password is the whole login</span></div>
+              <span>Password only</span></div>
               <button class="btn2 solid" id="tfon">Turn on</button></div>
             <div id="tfout"></div>`;
         };
@@ -218,16 +222,16 @@ export function settingsView(ctx) {
             if (id === 'tfon') {
               const st = await api.totpStart();
               out().innerHTML = `<pre class="tokout">${esc(st.secret)}</pre>
-                <p class="hint">Scan this in the app, or type the key above by hand.
-                  <a href="${esc(st.uri)}">Open in an authenticator app</a></p>
-                <div class="f2b"><label>The six digits it shows</label>
+                <p class="hint">Scan, or type the key.
+                  <a href="${esc(st.uri)}">Open in authenticator</a></p>
+                <div class="f2b"><label>6-digit code</label>
                   <input id="tfcode" type="text" inputmode="numeric" maxlength="6" placeholder="000000"></div>
                 <button class="btn2 solid" id="tfconfirm">Confirm</button>`;
               return;
             }
             if (id === 'tfconfirm') {
               const code = host.querySelector('#tfcode')?.value.trim();
-              if (!code) { toast('Enter the code the app is showing.'); return; }
+              if (!code) { toast('Enter the code.'); return; }
               const r = await api.totpConfirm(code);
               draw({ enabled: true, recoveryLeft: (r.recovery || []).length });
               out().innerHTML = showCodes(r.recovery || []);
@@ -237,7 +241,7 @@ export function settingsView(ctx) {
             if (id === 'tfoff') {
               if (!await confirmBox({
                 title: 'Turn two-factor off?',
-                body: 'The password alone logs in again, and recovery codes stop working.',
+                body: 'Password alone again; recovery codes stop.',
                 go: 'Turn off' })) return;
               await api.totpDisable(pw());
               draw({ enabled: false, recoveryLeft: 0 });
@@ -248,7 +252,7 @@ export function settingsView(ctx) {
               const r = await api.totpRecovery(pw());
               draw({ enabled: true, recoveryLeft: (r.recovery || []).length });
               out().innerHTML = showCodes(r.recovery || []);
-              toast('New recovery codes — the old ones no longer work.');
+              toast('New codes. Old ones are void.');
             }
           } catch (e) { oops(e); }
         });
@@ -271,7 +275,7 @@ export function settingsView(ctx) {
           if (!list) return;
           if (!rows.length) {
             list.innerHTML = '<div class="arow"><div class="tx"><b>No tokens</b>'
-              + '<span>Nothing but a browser can reach this panel.</span></div></div>';
+              + '<span>Browser only.</span></div></div>';
             return;
           }
           /* Expired and never-used are called out, because the reason the
@@ -279,8 +283,8 @@ export function settingsView(ctx) {
              from a dead one and so nobody ever pruned them. */
           list.innerHTML = rows.map(t => {
             const state = t.expired
-              ? '<span class="gone">expired</span>'
-              : (t.unused ? '<span class="idle">never used</span>'
+              ? '<span class="gone">Expired</span>'
+              : (t.unused ? '<span class="idle">Never used</span>'
                           : `last used ${when(t.lastUsed)}`);
             return `<div class="arow"><div class="tx"><b>${esc(t.name)}</b>
               <span>${esc(t.scope)} · expires ${when(t.expires)} · ${state}</span></div>
@@ -289,14 +293,14 @@ export function settingsView(ctx) {
         };
 
         try { drawTokens((await api.tokens()).tokens || []); }
-        catch (e) { if (list) list.textContent = 'Could not read the tokens.'; }
+        catch (e) { if (list) list.textContent = 'Could not read tokens.'; }
 
         list?.addEventListener('click', async ev => {
           const name = ev.target.closest('[data-revoke-token]')?.dataset.revokeToken;
           if (!name) return;
           if (!await confirmBox({
             title: `Revoke ${esc(name)}?`,
-            body: 'Anything using it stops working at once. A new token is a new secret.',
+            body: 'Anything using it stops working.',
             go: 'Revoke' })) return;
           try { drawTokens((await api.tokenRevoke(name)).tokens || []); toast(`${name} revoked.`); drawAudit(); }
           catch (e) { oops(e); }
@@ -304,7 +308,7 @@ export function settingsView(ctx) {
 
         root.querySelector('#tokmake')?.addEventListener('click', async () => {
           const name = root.querySelector('[name="tokName"]')?.value.trim();
-          if (!name) { toast('Give the token a name.'); return; }
+          if (!name) { toast('Name the token.'); return; }
           const scope = root.querySelector('[data-name="tokScope"]')?.dataset.value || 'read';
           const days = parseInt(root.querySelector('[name="tokDays"]')?.value, 10) || 90;
           try {
@@ -314,7 +318,7 @@ export function settingsView(ctx) {
               out.hidden = false;
               /* Said in full, because there is no second chance to read it. */
               out.textContent =
-                `${r.secret}\n\nCopy it now — this is the only time it is shown.\n`
+                `${r.secret}\n\nCopy it now — shown once.\n`
                 + `Use it as:  Authorization: Bearer <token>`;
             }
             root.querySelector('[name="tokName"]').value = '';
@@ -341,8 +345,8 @@ export function settingsView(ctx) {
               sealEl.hidden = !(a.intact === false || a.head);
               sealEl.className = 'audseal ' + (a.intact === false ? 'bad' : 'ok');
               sealEl.innerHTML = a.intact === false
-                ? `<i></i><span><b>This record has been altered.</b> Entry ${a.brokenAt + 1} from the top does not follow from the one before it.</span>`
-                : `<i></i><span><b>Record intact</b> · head <code>#${esc(a.head || '')}</code> — compare with the number on the latest Telegram notice.</span>`;
+                ? `<i></i><span><b>Record altered</b> Entry ${a.brokenAt + 1} does not follow the one before.</span>`
+                : `<i></i><span><b>Record intact</b> · head <code>#${esc(a.head || '')}</code> — check the latest Telegram notice.</span>`;
             }
             if (!log) return;
             log.innerHTML = rows.length ? rows.map(e => {
@@ -353,7 +357,7 @@ export function settingsView(ctx) {
                 <span class="at" title="${esc(d.toLocaleString())}">${esc(d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))}<em>${esc(d.toTimeString().slice(0, 5))}</em></span>
                 <span class="wh"><b>${esc(what)}</b><small>${esc([e.who, e.ip].filter(Boolean).join(' · '))}</small></span>
                 <span class="st">${refused ? `refused ${e.status}` : esc(e.method || '')}</span></div>`;
-            }).join('') : '<div class="audnone">Nothing has been changed through this panel yet.</div>';
+            }).join('') : '<div class="audnone">No changes yet.</div>';
           } catch (e) { if (log) log.innerHTML = '<div class="audnone">Could not read the record.</div>'; }
         };
         await drawAudit();
@@ -370,8 +374,13 @@ export function settingsView(ctx) {
         const note = root.querySelector('.df .note');
         const n = root.querySelectorAll('.rail3 [data-k]').length;
         if (note && n) {
-          note.textContent = `${n} groups · changes take effect as they are saved.`;
+          note.textContent = `${n} groups`;
         }
+      }
+
+      if (ses.status !== 'fulfilled') {
+        const row = root.querySelector('[data-p="security"] .arow .tx b');
+        if (row) row.textContent = 'Could not read devices.';
       }
 
       /* Sessions are a list, not a field. The preview drew two example rows;
@@ -396,7 +405,7 @@ export function settingsView(ctx) {
             </div>${x.current
               ? '<button class="btn2" disabled>Current</button>'
               : `<button class="btn2 dgr" data-revoke="${esc(x.id)}">Sign out</button>`}</div>`).join('')
-            : `<div class="arow"><div class="tx"><b>No other device is signed in</b>
+            : `<div class="arow"><div class="tx"><b>No other devices</b>
                  <span>Only this one.</span></div></div>`;
           if (others) others.insertAdjacentHTML('beforebegin', html);
           else group.insertAdjacentHTML('beforeend', html);
@@ -472,14 +481,14 @@ export function settingsView(ctx) {
         if (note) {
           note.innerHTML = certMode === 'own'
             ? (snap.mode === 'own' && snap.names
-                ? `<b>Your certificate.</b> For ${esc(snap.names.join(', '))}`
+                ? `<b>Your certificate</b> For ${esc(snap.names.join(', '))}`
                   + (snap.expires ? ` — until ${esc(snap.expires)}.` : '.')
-                : '<b>Your certificate.</b> Trusted if it was issued for the name you open the panel by.')
+                : '<b>Your certificate</b> Trusted if it was issued for the name you open the panel by.')
             : certMode === 'acme'
-            ? `<b>Trusted by every browser.</b> ${esc(snap.acmeNote || '')}`
+            ? `<b>Trusted by every browser</b> ${esc(snap.acmeNote || '')}`
             : certMode === 'self'
-              ? '<b>The browser warns once.</b> Works on a bare IP; installing as an app needs a trusted certificate.'
-              : '<b>No certificate.</b> The page travels in the clear and can’t be installed as an app.';
+              ? '<b>The browser warns once</b> Works on a bare IP. No app install.'
+              : '<b>No certificate</b> Sent in the clear. No app install.';
         }
         /* An option that cannot work here says so rather than failing after the
            restart, which is when the panel is already unreachable. */
@@ -488,9 +497,9 @@ export function settingsView(ctx) {
           const why = acme.querySelector('i');
           if (!snap.acmePath) {
             acme.classList.add('off');
-            if (why) why.textContent = snap.acmeNote || 'Let’s Encrypt cannot verify this server right now.';
+            if (why) why.textContent = snap.acmeNote || 'Let’s Encrypt can’t verify this server now.';
           } else if (why) {
-            why.textContent = 'A trusted certificate, renewed on its own. ' + (snap.acmeNote || '');
+            why.textContent = 'Trusted, auto-renewed. ' + (snap.acmeNote || '');
           }
         }
       };
@@ -527,21 +536,20 @@ export function settingsView(ctx) {
         const where = path => `${location.protocol}//${location.host}${path || ''}/`;
         const draw = () => {
           host.innerHTML = `<div class="gl2">Address path</div>
-            <p class="hint">The secret segment the panel answers under — what a port scan finds instead of a login page.
-              Change it when it stops being secret: pasted in a chat, left on a screenshot.</p>
+            <p class="hint">Secret path in the panel address.</p>
             <div class="arow"><div class="tx"><b><code>${esc((self?.path || '') + '/')}</code></b>
-              <span>${self?.path ? 'Anything else on this port is a 404' : 'At the root — found by any scan of the port'}</span></div>
+              <span>${self?.path ? 'Other paths are a 404' : 'At the root: any scan finds it'}</span></div>
               <button class="btn2" data-ps="random">New random path</button></div>
             <div class="inline"><div class="f2b"><label>My own path<span class="sub3">letters, digits, - and _</span></label>
               <input name="basePath" type="text" placeholder="e.g. my-panel-2026" autocomplete="off" spellcheck="false"></div>
               <button class="btn2" data-ps="custom">Use it</button>
               <button class="btn2 dgr" data-ps="none">No path</button></div>
-            <div class="gl2" style="margin-top:18px">Login code and restart</div>
+            <div class="gl2" style="margin-top:16px">Login code and restart</div>
             <div class="arow"><div class="tx"><b>New login code</b>
               <span>A fresh random strong password. Every device is signed out, this one too.</span></div>
               <button class="btn2" data-ps="code">Generate</button></div>
             <div class="arow"><div class="tx"><b>Restart the panel</b>
-              <span>Tunnels are not touched. This page reconnects by itself in a few seconds.</span></div>
+              <span>Tunnels keep running.</span></div>
               <button class="btn2" data-ps="restart">Restart</button></div>
             <div id="psout"></div>`;
         };
@@ -567,20 +575,20 @@ export function settingsView(ctx) {
           const out = host.querySelector('#psout');
           try {
             if (act === 'restart') {
-              if (!await confirmBox({ title: 'Restart the panel?', body: 'Tunnels keep running. The page reconnects on its own.', go: 'Restart' })) return;
+              if (!await confirmBox({ title: 'Restart the panel?', body: 'Tunnels keep running.', go: 'Restart' })) return;
               await api.panelRestart();
               toast('Restarting the panel…');
               followTo(where(self?.path));
               return;
             }
             if (act === 'code') {
-              if (!await confirmBox({ title: 'Generate a new login code?', body: 'The current password stops working and every device is signed out.', go: 'Generate', danger: true })) return;
+              if (!await confirmBox({ title: 'New login code?', body: 'Signs every device out.', go: 'Generate', danger: true })) return;
               const r = await api.panelNewCode();
               /* Shown once, big, with a copy — the old password is already gone. */
               out.innerHTML = `<div class="caution" style="margin-top:12px"><span class="ic3">!</span><span>
-                New login code: <b style="font-size:15px;letter-spacing:.12em"><code id="pscode">${esc(r.code)}</code></b>
+                New login code: <b style="font-size:15px;"><code id="pscode">${esc(r.code)}</code></b>
                 <button class="btn2" id="pscopy" style="margin-left:8px">Copy</button><br>
-                Write it down now — you will be signed out when the panel restarts.</span></div>`;
+                Write it down — you will be signed out.</span></div>`;
               out.querySelector('#pscopy')?.addEventListener('click', async e2 =>
                 flashCopied(e2.currentTarget, await copyText(r.code)));
               setTimeout(() => followTo(where(self?.path)), 8000);
@@ -588,17 +596,17 @@ export function settingsView(ctx) {
             }
             const custom = host.querySelector('[name="basePath"]')?.value.trim() || '';
             if (act === 'custom' && !custom) { toast('Type the path first.', true); return; }
-            const next = act === 'random' ? 'a new random path' : act === 'none' ? 'the root, with no path' : `/${custom}/`;
+            const next = act === 'random' ? 'a new random path' : act === 'none' ? 'no path' : `/${custom}/`;
             if (!await confirmBox({
               title: `Move the panel to ${esc(next)}?`,
-              body: 'The current address stops working at once. Note the new one.',
+              body: 'The current address stops working.',
               go: 'Move', danger: act === 'none',
             })) return;
             const r = await api.panelPath(act, custom);
             self = { ...(self || {}), path: r.path };
             const url = where(r.path);
             out.innerHTML = `<div class="caution" style="margin-top:12px"><span class="ic3">→</span>
-              <span>The panel now answers at <code>${esc(url)}</code> — going there as soon as it is back.</span></div>`;
+              <span>New address <code>${esc(url)}</code> — going there shortly.</span></div>`;
             followTo(url);
           } catch (e) { oops(e); }
         });
@@ -614,7 +622,7 @@ export function settingsView(ctx) {
           .map(s => root.querySelector(s)?.textContent || '').join('').trim();
         const ok = await copyText(text);
         flashCopied(btn, ok);
-        if (!ok) toast('Copy failed — select the address and copy it by hand.', true);
+        if (!ok) toast('Copy failed — copy it by hand.', true);
       });
 
       certOpts.forEach(o => o.addEventListener('click', () => {
@@ -630,56 +638,62 @@ export function settingsView(ctx) {
       /* "Where you are": what runs now, and the versions there are restore
          points for. The preview listed three by hand. */
       /* Asked once and used by both lists below. */
-      const pr = await api.restorePoints().catch(() => []);
+      let pointsUnread = false;
+      const pr = await api.restorePoints().catch(() => { pointsUnread = true; return []; });
       const points = Array.isArray(pr) ? pr : [];
       const runningTag = store.get().stats?.version || '';
-      const next = upd.status === 'fulfilled' && upd.value?.available
-        ? upd.value?.summary?.match(/v?\d+(?:\.\d+)+/)?.[0] : '';
+      const paintUpdate = upd => {
+        const next = upd?.available ? upd.summary?.match(/v?\d+(?:\.\d+)+/)?.[0] : '';
 
-      /* The Release row said "Install 1.7.6" on every server, whatever it was
-         running and whatever was out — it was the preview's own sentence and
-         nothing ever rewrote it. It says what is true now: the version that is
-         available, or that there is none. */
-      {
-        const inst = byText(/^install$/i)[0];
-        const row = inst?.closest('.arow');
-        const b = row?.querySelector('.tx b');
-        const s = row?.querySelector('.tx span');
-        if (b && s) {
-          if (next) {
-            b.textContent = `Install ${next}`;
-            s.textContent = `On ${runningTag || 'an older version'} · restore point first · tunnels restart once`;
-            inst.hidden = false;
-          } else {
-            b.textContent = runningTag ? `${runningTag} is the latest` : 'Up to date';
-            s.textContent = upd.status === 'fulfilled' && upd.value?.error
-              ? `Could not check: ${upd.value.summary}`
-              : 'Nothing newer on this channel.';
-            inst.hidden = true;
+        /* The Release row said "Install 1.7.6" on every server, whatever it was
+           running and whatever was out — it was the preview's own sentence and
+           nothing ever rewrote it. It says what is true now: the version that is
+           available, or that there is none. */
+        {
+          const inst = byText(/^install$/i)[0];
+          const row = inst?.closest('.arow');
+          const b = row?.querySelector('.tx b');
+          const s = row?.querySelector('.tx span');
+          if (b && s) {
+            if (next) {
+              b.textContent = `Install ${next}`;
+              s.textContent = `On ${runningTag || 'an older version'} · restore point first · tunnels restart once`;
+              inst.hidden = false;
+            } else {
+              b.textContent = runningTag ? `${runningTag} is the latest` : 'Up to date';
+              s.textContent = 'Up to date.';
+              if (!upd || upd.error) {
+                b.textContent = 'Update check failed';
+                s.textContent = upd?.summary || 'Release list unreachable.';
+              }
+              inst.hidden = true;
+            }
           }
         }
-      }
 
-      if (upd.status === 'fulfilled') {
-        const rows = [];
-        if (next) {
-          rows.push([next, 'available',
-            'Not installed yet. A restore point is taken before it installs.']);
+        {
+          const rows = [];
+          if (next) {
+            rows.push([next, 'available',
+              'A restore point is taken first.']);
+          }
+          rows.push([runningTag, 'running', 'What every tunnel here is running on.']);
+          for (const p of points.slice(0, 3)) {
+            if (p.version === runningTag) continue;
+            rows.push([p.version, '', `Restore point from ${shortDate(p.created)}`]);
+          }
+          const first = root.querySelector('.ev');
+          const list = first?.parentElement;
+          if (list) {
+            list.innerHTML = rows.map(([v, tagName, note]) => `
+              <div class="ev ${tagName === 'available' ? 'next' : tagName === 'running' ? 'now' : ''}">
+                <b>${esc(v)}${tagName ? `<span class="tag3">${esc(tagName)}</span>` : ''}</b>
+                <span>${esc(note)}</span></div>`).join('');
+          }
         }
-        rows.push([runningTag, 'running', 'What every tunnel here is running on.']);
-        for (const p of points.slice(0, 3)) {
-          if (p.version === runningTag) continue;
-          rows.push([p.version, '', `Restore point from ${shortDate(p.created)}`]);
-        }
-        const first = root.querySelector('.ev');
-        const list = first?.parentElement;
-        if (list) {
-          list.innerHTML = rows.map(([v, tagName, note]) => `
-            <div class="ev ${tagName === 'available' ? 'next' : tagName === 'running' ? 'now' : ''}">
-              <b>${esc(v)}${tagName ? `<span class="tag3">${esc(tagName)}</span>` : ''}</b>
-              <span>${esc(note)}</span></div>`).join('');
-        }
-      }
+        summariseUpdate(root, upd);
+      };
+      updCheck.then(paintUpdate);
 
       /* Restore points: the panel can list them and nothing more. RestoreSnapshot
          is reachable from the Telegram bot, not over HTTP, so a "Roll back"
@@ -695,7 +709,9 @@ export function settingsView(ctx) {
              inside this bind, everything after it was never wired and the
              preview's sample points ("Before 1.7.5", "Before 1.7.4") stayed
              on screen as if this machine had them. */
-          box.innerHTML = `<div class="gl2">Restore points</div>` + (points.length
+          box.innerHTML = pointsUnread
+            ? '<div class="gl2">Restore points</div><div class="hint">Could not read restore points.</div>'
+            : `<div class="gl2">Restore points</div>` + (points.length
             ? points.map(x => {
                 const n = (x.tunnels || []).length;
                 return `<div class="arow"><div class="tx">
@@ -704,7 +720,7 @@ export function settingsView(ctx) {
                </div></div>`;
               }).join('')
             : `<div class="arow"><div class="tx"><b>None yet</b>
-                 <span>One is taken automatically before every update.</span></div></div>`) +
+                 <span>Taken before every update.</span></div></div>`) +
             `<div class="hint">Roll back to one from <a href="#/maintenance">Maintenance → Restore points</a>.</div>`;
         }
       }
@@ -714,9 +730,9 @@ export function settingsView(ctx) {
          here as well gave one device's button the meaning of all of them. */
       byText(/sign out all other devices/i).forEach(bt => bt.addEventListener('click', async () => {
         if (!await confirmBox({ title: 'Sign out every other device?',
-          body: 'This session stays signed in. Every other one is ended at once.',
+          body: 'This one stays signed in.',
           go: 'Sign out' })) return;
-        try { await api.sessionRevokeOthers(); toast('Every other device was signed out.'); }
+        try { await api.sessionRevokeOthers(); toast('Others signed out.'); }
         catch (e) { oops(e); }
       }));
 
@@ -735,11 +751,11 @@ export function settingsView(ctx) {
       byText(/^install/i).forEach(b => b.addEventListener('click', async () => {
         if (!await confirmBox({
           title: 'Install the update?',
-          body: 'A restore point is saved first, and rolled back if the tunnels don’t return.',
+          body: 'Rolls back if the tunnels don’t return.',
           go: 'Install',
         })) return;
         b.disabled = true;
-        try { await api.updateStart(); toast('Update started — watch it in Maintenance.'); }
+        try { await api.updateStart(); toast('Update started.'); }
         catch (e) { oops(e); }
       }));
 
@@ -755,21 +771,21 @@ export function settingsView(ctx) {
         const email = root.querySelector('[name="email"]')?.value.trim() || '';
         const certFile = root.querySelector('[name="certFile"]')?.value.trim() || '';
         const keyFile = root.querySelector('[name="keyFile"]')?.value.trim() || '';
-        if (certMode === 'acme' && !domain) return toast('Let’s Encrypt needs a domain pointed at this server.', true);
-        if (certMode === 'own' && (!certFile || !keyFile)) return toast('Give both files: the certificate and its key.', true);
+        if (certMode === 'acme' && !domain) return toast('A domain is needed.', true);
+        if (certMode === 'own' && (!certFile || !keyFile)) return toast('Give the certificate and key.', true);
         if (!await confirmBox({
-          title: certMode === 'http' ? 'Serve the panel over plain HTTP?'
+          title: certMode === 'http' ? 'Use plain HTTP?'
                : certMode === 'self' ? 'Use a self-signed certificate?'
-               : certMode === 'own' ? 'Serve the panel with your certificate?'
-               : 'Get a certificate from Let’s Encrypt?',
-          body: 'The panel restarts and its address changes. This page follows it.',
+               : certMode === 'own' ? 'Use your certificate?'
+               : 'Use Let’s Encrypt?',
+          body: 'The panel restarts at a new address.',
           go: 'Apply', danger: certMode === 'http',
         })) return;
         try {
           const r = await api.panelCert({ mode: certMode, domain, email, certFile, keyFile });
-          if (r.status === 'unchanged') return toast('That is already how the panel is served.');
+          if (r.status === 'unchanged') return toast('Already set.');
           toast(r.issues
-            ? 'Asking Let’s Encrypt for a certificate — the panel is restarting.'
+            ? 'Requesting certificate — restarting.'
             : 'Applied — the panel is restarting.');
           /* It answers before it restarts, so the new address is known here and
              nowhere else: without this the browser sits on an address that has
@@ -785,14 +801,14 @@ export function settingsView(ctx) {
         const again = root.querySelector('[name="confirm"]')?.value;
         try {
           if (pw) {
-            if (pw !== again) return toast('The two passwords do not match.', true);
+            if (pw !== again) return toast('Passwords don’t match.', true);
             if (!await confirmBox({
               title: 'Change the panel password?',
-              body: 'Every signed-in device is signed out, including this one.',
+              body: 'Signs out every device.',
               go: 'Change it', danger: true,
             })) return;
             await api.setPassword({ password: pw });
-            toast('Password changed — signing you out.');
+            toast('Password changed.');
             /* api.base(), not a bare '/logout'. The panel lives under one
                unguessable path segment and answers nothing outside it, so the
                sign-out these two lines promise landed on a 404 and left the
@@ -804,12 +820,12 @@ export function settingsView(ctx) {
           }
           if (port) {
             if (!await confirmBox({
-              title: `Move the panel to port ${esc(port)}?`,
-              body: 'You will be redirected to the new address.',
+              title: `Move to port ${esc(port)}?`,
+              body: 'You will be redirected.',
               go: 'Move',
             })) return;
             await api.setPanelPort(port);
-            toast('Moving — the panel restarts on the new port.');
+            toast('Restarting on the new port.');
           }
         } catch (e) { oops(e); }
       }));
@@ -820,16 +836,16 @@ export function settingsView(ctx) {
       byText(/^save password$/i).forEach(b => b.addEventListener('click', async () => {
         const pw = root.querySelector('[name="password"]')?.value || '';
         const again = root.querySelector('[name="confirm"]')?.value || '';
-        if (!pw) return toast('Type the new password first.', true);
-        if (pw !== again) return toast('The two passwords do not match.', true);
+        if (!pw) return toast('Type the new password.', true);
+        if (pw !== again) return toast('Passwords don’t match.', true);
         if (!await confirmBox({
           title: 'Change the panel password?',
-          body: 'Every signed-in device is signed out, including this one.',
+          body: 'Signs out every device.',
           go: 'Change it', danger: true,
         })) return;
         try {
           await api.setPassword({ password: pw });
-          toast('Password changed — signing you out.');
+          toast('Password changed.');
           setTimeout(() => { location.href = api.base() + '/logout'; }, 1200);
         } catch (e) { oops(e); }
       }));
@@ -845,11 +861,11 @@ export function settingsView(ctx) {
           if (!file) return;
           if (!await confirmBox({
             title: 'Restore from this backup?',
-            body: 'Replaces this server’s tunnels, panel password and bot settings, then restarts the tunnels.',
+            body: 'Replaces tunnels, password and bot settings.',
             lines: [{ text: file.name }],
             go: 'Restore', danger: true,
           })) return;
-          try { await api.backupImport(file); toast('Restored — the tunnels are coming back up.'); }
+          try { await api.backupImport(file); toast('Restored.'); }
           catch (e) { oops(e); }
           pick.remove();
         });
@@ -941,10 +957,10 @@ export function settingsView(ctx) {
       });
 
       const menuChoices = {
-        channelBeta: [{ value: '0', label: 'Stable — finished releases only (recommended)' },
-                      { value: '1', label: 'Beta — pre-releases as they land' }],
-        relayMode: [{ value: 'auto', label: 'Automatic — through a tunnel when one is up' },
-                    { value: 'direct', label: 'Direct — never through a tunnel' }],
+        channelBeta: [{ value: '0', label: 'Stable (recommended)' },
+                      { value: '1', label: 'Beta' }],
+        relayMode: [{ value: 'auto', label: 'Automatic' },
+                    { value: 'direct', label: 'Direct' }],
         lang: [{ value: 'en', label: 'English' }, { value: 'fa', label: 'فارسی' }],
         /* The token's scope. It had no entry here, so the menu never opened
            and every token the panel issued was read-only — the backend has
@@ -1035,17 +1051,21 @@ export function settingsView(ctx) {
       const tgState = root.querySelector('[data-p="telegram"] .state2');
       if (tgState) {
         tgState.classList.toggle('ok', !!tgNow.configured);
-        tgState.textContent = tgNow.configured
+        tgState.textContent = tg.status !== 'fulfilled'
+          ? 'Could not read bot settings.'
+          : tgNow.configured
           ? 'Connected' + (tgNow.tokenHint ? ' — token ' + tgNow.tokenHint : '')
-          : 'Not configured — add a bot token and an admin id below.';
+          : 'Add a bot token and admin id.';
       }
 
       const bkState = root.querySelector('[data-p="backup"] .state2');
       if (bkState) {
         bkState.classList.toggle('ok', !!abNow.enabled);
-        bkState.textContent = abNow.enabled
-          ? 'Weekly backup is on, kept on this server.'
-          : 'Weekly backup is off. Download one below or turn it on.';
+        bkState.textContent = ab.status !== 'fulfilled'
+          ? 'Backup status unknown.'
+          : abNow.enabled
+          ? 'Weekly backup on.'
+          : 'Weekly backup off.';
       }
       const setSel = (n, v, label) => {
         const c = ctlOf(n);
@@ -1055,9 +1075,18 @@ export function settingsView(ctx) {
       };
       const onBeta = (chNow.channel || 'stable') === 'beta';
       setSel('channelBeta', onBeta ? '1' : '0',
-        onBeta ? 'Beta — pre-releases as they land' : 'Stable — finished releases only (recommended)');
+        onBeta ? 'Beta' : 'Stable (recommended)');
       setSel('relayMode', tgNow.relayMode);
       setSel('lang', tgNow.lang);
+
+      if (tg.status !== 'fulfilled') {
+        byTextIn('telegram', /^(save|send test)$/i).forEach(b => { b.disabled = true; });
+      }
+      if (cert.status !== 'fulfilled') {
+        const note = root.querySelector('#uNote');
+        if (note) note.textContent = 'Could not read the certificate.';
+        byTextIn('access', /^(save|apply certificate)$/i).forEach(b => { b.disabled = true; });
+      }
 
       /* The search box.
        *

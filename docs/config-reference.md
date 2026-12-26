@@ -67,8 +67,7 @@ them both ends have to agree on. This says what exists.
 | Key | Type | Description |
 |---|---|---|
 | `chameleon` | `[]string` | Chameleon is the covers "chameleon" picks among, each a cover alone (on the tunnel port) or cover:port (on a port of its own): see ChameleonCovers. Empty is every cover on the tunnel port. |
-| `encryption` | `string` | Encryption is "none" (or empty), "stealth", "stealth+", "shadow", "scrap", "sudoku", "ledger", "tide" or "chameleon". See EncryptionModes for which transport carries which. |
-| `shadow_sni` | `string` | ShadowSNI is the real site whose TLS handshake "shadow" borrows: the kharej names it in its ClientHello, the Iran server relays the handshake to it, so a probe sees that site's own certificate. |
+| `encryption` | `string` | Encryption is "none" (or empty), "stealth", "stealth+", "scrap", "sudoku", "ledger", "tide" or "chameleon". See EncryptionModes for which transport carries which. |
 | `splash` | `bool` | Splash pads the first records of every connection to random sizes, so the handshake of whatever runs inside the tunnel cannot be read off the record lengths. Needs encrypted traffic: wss, wssmux, or an encryption. |
 
 ## KCP tuning
@@ -171,7 +170,7 @@ them both ends have to agree on. This says what exists.
 | `mux_recievebuffer` | `int` | MaxReceiveBuffer is the per-session receive window, in bytes. Filled from a preset. (The spelling is a typo that shipped; it cannot be corrected without breaking every existing config.) |
 | `mux_session` | `int` | MuxSession is how many multiplexed sessions the tunnel keeps open. Only the mux transports read it; a preset fills it in. |
 | `mux_streambuffer` | `int` | MaxStreamBuffer is the per-stream receive window, in bytes. Filled from a preset. |
-| `mux_version` | `int` | MuxVersion is the smux protocol version. Negotiated with the peer, so the two ends may differ and the lower wins. |
+| `mux_version` | `int` | MuxVersion is the smux protocol version. On tcpmux, wsmux and wssmux both ends must name the same one; elsewhere it is negotiated and the lower wins. |
 | `naive` | `NaiveClientConfig` | Native ([client.naive]) optionally reaches the loopback reverse target through a tunnel-owned official Chromium Naive helper; experimental and disabled when empty. |
 | `nodelay` | `bool` | Nodelay disables Nagle's algorithm on the tunnel's sockets. Off unless set; every preset sets it. It trades a little bandwidth for latency, which is what an interactive session wants and a bulk transfer does not notice. |
 | `peer_auth` | `string` | PeerAuth is "required" to refuse a peer on the handshake before v2.0.0 on the plain transports (tcp, tcpmux, ws, wsmux, udp). That handshake sends the token as it is and lets anything on the path pose as the other end. Empty still accepts such a peer, so a tunnel keeps working while its two servers are upgraded one after the other, until the other end has once proved itself the new way; from then on the old handshake is refused anyway (remembered beside this file). Setup Links from v2.0.0 write "required". On tcp, tcpmux, ws, wss, wsmux and wssmux, "required" (or a peer seen to prove itself) makes this end use a handshake where the token never crosses the wire and every destination is sealed; an end that is neither keeps the plain engine's wire, which sends the token. |
@@ -328,7 +327,7 @@ them both ends have to agree on. This says what exists.
 | `mux_recievebuffer` | `int` | MaxReceiveBuffer is the per-session receive window, in bytes. Filled from a preset. |
 | `mux_session` | `int` | MuxSession is how many multiplexed sessions the tunnel keeps open. Only the mux transports read it; a preset fills it in. |
 | `mux_streambuffer` | `int` | MaxStreamBuffer is the per-stream receive window, in bytes. Filled from a preset. |
-| `mux_version` | `int` | MuxVersion is the smux protocol version. Negotiated with the peer, so the two ends may differ and the lower wins. |
+| `mux_version` | `int` | MuxVersion is the smux protocol version. On tcpmux, wsmux and wssmux both ends must name the same one; elsewhere it is negotiated and the lower wins. |
 | `naive` | `NaiveServerConfig` | Native ([server.naive]) optionally wraps the loopback TCP reverse listener in HTTP/2 with a tunnel-owned sing-box helper; experimental and disabled when empty. |
 | `nodelay` | `bool` | Nodelay disables Nagle's algorithm on the tunnel's sockets. Off unless set; every preset sets it. It trades a little bandwidth for latency, which is what an interactive session wants and what a bulk transfer does not notice. |
 | `peer_auth` | `string` | PeerAuth is "required" to refuse a peer on the handshake before v2.0.0 on the plain transports (tcp, tcpmux, ws, wsmux, udp). That handshake sends the token as it is and lets anything on the path pose as the other end. Empty still accepts such a peer, so a tunnel keeps working while its two servers are upgraded one after the other, until the other end has once proved itself the new way; from then on the old handshake is refused anyway (remembered beside this file). Setup Links from v2.0.0 write "required". On tcp, tcpmux, ws, wss, wsmux and wssmux, "required" (or a peer seen to prove itself) makes this end use a handshake where the token never crosses the wire and every destination is sealed; an end that is neither keeps the plain engine's wire, which sends the token. |
@@ -376,4 +375,4 @@ them both ends have to agree on. This says what exists.
 
 ---
 
-*Generated from `config/` on 2026-12-15. Last verified against Backpack v2.1.0.*
+*Generated from `config/` on 2026-12-26. Last verified against Backpack v2.2.0.*

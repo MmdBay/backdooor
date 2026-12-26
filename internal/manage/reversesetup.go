@@ -100,6 +100,11 @@ func SetupServer() {
 		tui.Warn(bind.Host + " Is Not On This Server Yet — The Tunnel Cannot Bind Until It Is.")
 	}
 	s.BindAddr = bind.Addr(ipv6)
+	if tunnelListenHeld(transport, s.BindAddr) {
+		tui.Error(fmt.Sprintf("Port %s is already in use by another program on this server. Pick another.", bind.Port))
+		tui.PressEnter()
+		return
+	}
 	if host == "" && bind.HasHost() {
 		host = bind.Host
 	}
@@ -499,8 +504,12 @@ func reverseClientFromLink(link ShareLink, host string) TunnelSpec {
 	if link.PeerAuth {
 		s.PeerAuth = network.PeerAuthRequired
 	}
+	// A link that names no version comes from a tunnel whose config has none,
+	// which the plain engine runs as 1.
 	if link.MuxVer > 0 {
 		s.MuxVersion = link.MuxVer
+	} else if PlainMux(s.Transport) {
+		s.MuxVersion = 1
 	}
 	s.Encryption = link.encryptionOf()
 	if _, _, ok := experimentalBase(link.Tr); ok {
@@ -742,6 +751,37 @@ func reverseBusyPorts(specs []string, bindAddr, transport string) []string {
 	return busy
 }
 
+// tunnelListenHeld reports whether something already listens where this
+// transport's Iran end would. xDi rides in ICMP and spoofing sends raw packets,
+// so neither needs a port of its own.
+func tunnelListenHeld(transport, addr string) bool {
+	switch {
+	case transport == "xdi" || transport == "spoof":
+		return false
+	case isDatagram(transport) && transport != "pck":
+		return udpHeld(addr)
+	}
+	return portHeld(addr)
+}
+
+// busyTunnelPort is the port the tunnel itself could not listen on — its tunnel
+// port, or one of Chameleon's own — or "". Such a tunnel was written, started,
+// and died in its log.
+func busyTunnelPort(s TunnelSpec) string {
+	if s.Role != "server" {
+		return ""
+	}
+	if addr := managedEndpoint(s); tunnelListenHeld(s.Transport, addr) {
+		return addrPort(addr)
+	}
+	for _, p := range chameleonPorts(s.Encryption) {
+		if portHeld(net.JoinHostPort(addrHost(s.BindAddr, ""), p)) {
+			return p
+		}
+	}
+	return ""
+}
+
 // finishSetup persists the tunnel, applies system-level tuning, and reports
 // the result. It reports false, having said why and waited for Enter, when
 // the tunnel was not created; on success the caller finishes the screen.
@@ -761,6 +801,11 @@ func finishSetup(s TunnelSpec) bool {
 		why = managedEndpointClash(s)
 	} else {
 		why = portClash(s.Role, addr, s.Name)
+	}
+	if why == "" {
+		if p := busyTunnelPort(s); p != "" {
+			why = fmt.Sprintf("Port %s is already in use by another program on this server.", p)
+		}
 	}
 	if why != "" {
 		fmt.Println()

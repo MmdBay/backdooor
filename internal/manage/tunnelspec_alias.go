@@ -50,7 +50,7 @@ var (
 	VisiblePorts       = tunnelspec.VisiblePorts
 	isBotRelayPort     = tunnelspec.IsBotRelayPort
 	isTelegramPort     = tunnelspec.IsTelegramPort
-	applySpec          = tunnelspec.Apply
+	tunnelspecApply    = tunnelspec.Apply
 	revertSpec         = tunnelspec.Revert
 	lastLogLine        = tunnelspec.LastLogLine
 	recordConfigChange = tunnelspec.RecordChange
@@ -65,6 +65,8 @@ var (
 	presetOptionsFor     = tunnelspec.PresetOptionsFor
 	presetLabel          = tunnelspec.PresetValueLabel
 	ApplyPreset          = tunnelspec.ApplyPreset
+	ReapplyPreset        = tunnelspec.ReapplyPreset
+	PlainMux             = tunnelspec.PlainMux
 	applyKCPPreset       = tunnelspec.ApplyKCPPreset
 	PresetLabel          = tunnelspec.PresetLabel
 	PresetValueLabel     = tunnelspec.PresetValueLabel

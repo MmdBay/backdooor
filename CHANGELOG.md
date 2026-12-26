@@ -2,6 +2,232 @@
 
 All notable changes to Backpack are documented here.
 
+## v2.2.0 — 2026-12-26
+
+### Fixed
+
+- **On `tcpmux`, `wsmux` and `wssmux`, users who had stopped reading held up
+  others.** A paused video or a sleeping phone filled the buffer of the mux
+  connection it shared, and the other connections on it got nothing. New tunnels
+  on these transports run mux version 2, where each connection has its own
+  window. **A tunnel made before keeps its version;** to move one, set on both
+  servers `mux_version = 2`, `mux_streambuffer = 2097152` and
+  `mux_recievebuffer = 16777216`. Update both servers before making a new one:
+  an older kharej takes version 2 from the setup link with a 64 KB window, which
+  caps each upload (about 5 Mbit/s at 100 ms). One connection on its own now
+  moves at most 2 MB per round trip.
+- **On `wsmux`, a user who was waiting for the tunnel to open another connection
+  could be left with no answer at all,** while the pool was being grown under
+  load. The Iran server sends them the moment the new connection is up, and the
+  kharej lost what arrived together with the upgrade response. The same applied
+  to `wssmux` where something between the servers, such as a CDN, joins the two.
+  Only the kharej needs this version.
+- **A connection that ended its sending and waited for the answer got none**
+  (netcat piping an HTTP/1.0 request, `rsync`, a database dump) on every
+  reverse transport but `quic` and `tcp` without encryption. All of them carry
+  a half-close now. Both servers need this version; with only one updated,
+  connections close as they did. A tunnel with `max_connections` or
+  `bandwidth_mbps` had lost it on plain `tcp` too. `tcp` with
+  `speed = "stripe"` still closes both directions.
+- **A direct MASQUE tunnel that had been idle stopped working:** every
+  connection was refused until something on the kharej side happened to send.
+  The new keys of a routine rekey reached the Iran server only with traffic.
+  The dialling side now sends a probe after every handshake.
+- **`xdi` and the other KCP tunnels could stop carrying anything for minutes on
+  a busy server,** with nothing logged. Once the measured round trip had grown,
+  the send pacing slowed to match it, which lengthened the round trip again. The
+  pacing now assumes a round trip of one second at most.
+- **A port another program holds is refused, not accepted and left to fail.**
+  The tunnel port of a new tunnel (menu and panel), the UDP port of MASQUE and
+  AmneziaWG, a forwarded port added by an edit, the forwarded ports of a new
+  AmneziaWG or kernel tunnel, and the Built-in Proxy's port in the menu.
+- **A second PCK or SNI tunnel to the same server never connected** when the
+  suggested tunnel port was accepted: both wanted 9000 there, and the second
+  restarted for ever while saying it was running. The next free port is now
+  suggested, and a taken one is refused.
+- **Kernel tunnels were always shown as connected**, also while failing to come
+  up: nothing ever looked at the other end. It is now pinged across the link.
+- **IPIP beside GUE-IPIP to the same server was accepted and failed for ever**
+  ("File exists"): the kernel keeps one such link for a pair of addresses. It is
+  now refused, and SIT likewise.
+- **AmneziaWG and kernel tunnels recorded no traffic at all,** so their cards
+  and reports showed zero and a traffic limit on them was never reached. It is
+  now read from the tunnel's interface.
+- **A kharej shared by two Iran servers accepted the second AmneziaWG link**
+  with the first one's tunnel addresses. It is now refused, with a free pair to
+  use. Its default name and interface, the same on both Iran servers, no longer collide
+  either, for AmneziaWG and kernel tunnels.
+- **A second fou-gre or gue-ipip tunnel was refused after every question was
+  answered,** with its setup link already printed. A free UDP port is now
+  suggested, and anything that would be refused is said before the link.
+- **A tunnel that was up could be reported as not connected** right after it was
+  made, most often AmneziaWG: its state was written only every 30 seconds. A
+  change is now written at once.
+- **A tunnel name already taken** now comes with a free one to accept.
+- **A bare number typed as the other server's address** was saved; it is now
+  refused.
+- **MASQUE started every time with a warning about its MTU.** New MASQUE tunnels
+  use 1320. Its summary also called the listening end "Dials".
+- **Applying a MASQUE setup link on the kharej said it was waiting for Iran to
+  dial in.** For MASQUE it is the other way round, and it now says so.
+- **A second AmneziaWG tunnel on one server never started.** It was offered the
+  first one's UDP port and tunnel addresses; the menu and the panel now suggest
+  free ones.
+- **Panel: seasonal touches sat too close to the header, and some were hard to
+  see.** The decorations now keep clear of the header and the phone menu, and the
+  faint ones show.
+- **The panel map in the docs still showed the old menu.** It is redrawn.
+- **The panel's Manage page could sit on "Reading this server…" for half a
+  minute**, and Settings with it, on a server behind NAT that cannot reach the
+  address lookup services. Neither waits for that lookup any more.
+- **Path analysis called DNS healthy when no resolver answered.** It now says
+  that names do not resolve.
+- **Panel: the menu bar ran past its border on some window widths,** pushing Manage outside. Between a desktop and a phone each name now sits under its icon.
+- **Panel on a phone: the sponsored box sat narrower than the cards around it.** It now lines up with them.
+- **Panel: plain browser controls, and boxes that touched.** Checkboxes are now
+  the panel's own switch, and port, password and host fields are dressed like the
+  other fields instead of the browser's white box. The quick actions, server
+  facts and Manage pages are separate cards with room between them, and the
+  Add tunnel drawers, the Backup tab and the Assistant steps no longer run into
+  the text above them.
+- **A panel button could act several times.** The Overview, Connection Test,
+  Terminal and Manage pages left their click handlers behind when you left them,
+  so after a few visits one click ran two or three times: on Manage, *File
+  Locations* did nothing at all, and *Wire it up* could edit a tunnel twice.
+- **Panel dialogs could show made-up data as if it were this server's.**
+  Settings, Maintenance, the live log, history, undo and metrics were drawn with
+  example content and only replaced it when their reads succeeded. While GitHub
+  was slow, Maintenance offered to install a version that does not exist and
+  listed restore points that were never taken. They now show only what was read,
+  and say when something could not be. The release check no longer holds up the
+  rest of Settings and Maintenance, and the add-tunnel form starts with an empty
+  name, port list and token.
+- **Forwarded UDP on tcp, tcpmux, ws, wss, wsmux and wssmux used far too much
+  memory.** Every UDP flow reserved 2.3 MB the moment its first packet arrived;
+  a few hundred users meant most of a gigabyte. It is now about 24 KB.
+- **A UDP flow that only received was cut after a minute**, while the service
+  was still sending to it, and a flow whose tunnel connection ended could stay
+  dead for up to a minute before the next packet opened a new one.
+- **UDP on tcp and ws when the two servers' clocks disagree.** With the Iran
+  clock ahead of the kharej's by a few round trips, every flow was judged
+  congested and moved to a new tunnel connection, and a new source port at the
+  service, again and again. Congestion is now judged by how much later packets
+  arrive than the quickest one, whatever the clocks say.
+- **Connection Test: one dead tunnel no longer holds up all the others.** A
+  tunnel that came up and then stopped answering was still sent every echo,
+  four seconds each: four minutes, or twenty in gaming mode, before any speed
+  test started. It is now given up on once it has cost as long again as the
+  whole check.
+- **ws, wss, wsmux, wssmux: an empty control channel message crashed the whole
+  process.** It now restarts the tunnel like any other read error.
+- **Connection Test: an Iran server without the helpers and without GitHub**
+  tried the same download once for each HTTPS transport before showing the
+  link. It now tries each helper once.
+- **Connection Test: the kharej no longer waits for over an hour** for an Iran
+  server that was stopped or cut off. It gives up after five minutes without
+  an answer.
+- **Connection Test: a long verdict arrived damaged** on the kharej, because
+  only the first 8 KB of it was read.
+- **tcpmux, wsmux, wssmux: a session could stop carrying connections.** A
+  connection whose address could not be sent kept its place on the session; with
+  every place lost this way the session stood idle and was never replaced.
+- **Add a tunnel: the setup-link block comes after the Reverse or Direct choice.** It stood above the "Iran — this server" card with its button flush against it (issue #218); it now follows the choice, under its own "Or from a setup link" heading.
+- **The panel on a phone.** Ping all, Restart all and Add tunnel sit under the title on one line instead of each breaking in two; a dialog footer's sentence takes its own line instead of being squeezed beside the buttons; History's two uptime figures no longer both read "uptime · …"; the Assistant's address fields use the full width; a tab picked in Edit while half off the edge scrolls fully into view.
+- **Undo a change showed a made-up throughput sketch and "5 changes kept".** Both were left over from the screen's preview and are gone; Path analysis no longer shows an empty badge before it has run.
+- **tcp: a client that shut its writing side lost the reply.** When one end of
+  a forwarded connection finished sending, both were closed. The end of stream
+  is now passed on and the other direction keeps running, as it did in 2.0.0.
+  The last bytes of a response that arrived together with the end of the stream
+  are no longer dropped.
+- **A mapping of port 1 or 65535** (`65535=10.0.0.1:80`) was read as an address
+  and never listened, on tcp, tcpmux, ws, wss, wsmux and wssmux.
+
+### Changed
+
+- **The "Shadow" encryption choice is gone.** It was never built and no
+  transport offered it; `shadow_sni`, its only setting, went with it.
+- While a page or a dialog is still reading, it shows the mark packing instead of half-filled content, and appears once its answers are in.
+- New accent colours in Appearance: orange (the mark's own, now the default), emerald, cobalt, violet, magenta, or none. A colour chosen before moves to the nearest new one.
+- The browser no longer keeps the panel's pages: opening it asks for them again, and a panel that was asleep over midnight catches up as soon as it is looked at.
+- **The remaining CLI menus are grouped.** A Direct tunnel's Edit screen stands
+  under the same headings as a Reverse one (its numbers changed), and a single
+  tunnel's menu, the Telegram Bot screen and the fleet key entries have headings
+  too.
+- **A new Backpack logo**, a pack with a terminal prompt, on the panel, its
+  sign-in pages, the browser tab, the installed app's icon and the README cover.
+- **Panel: the Assistant page sets up the AI you use.** Pick your app and copy
+  its own command or file, with the SSH key step first; a web chat that cannot
+  run a local server is given the report to paste.
+- **`backpack --mcp` answers newer assistants.** It speaks the 2025-11-25
+  revision of the Model Context Protocol and the 2026-07-28 one, which has no
+  handshake; older clients are answered as before.
+- **Panel: Path analysis is laid out like the Connection Test.** Pick the far
+  end on the left, watch the five measurements fill in on the right, and read
+  one short verdict; the report is copied from under the measurements.
+- **Panel: far less explanatory text.** Every page, pop-up and the Add and Edit
+  forms now carry short labels and one-line notes; the warnings that matter
+  (no encryption, no undo, root needed) stay.
+- **Panel: the Connection test page says far less.** The explanations are gone and the choices are single words.
+- **The panel has a few surprises** for certain days of the year.
+- **Connection Test: each tunnel is speed tested once.** The second pass, which
+  measured tunnels again in reverse order, is gone; the test is shorter for it.
+- **Connection Test: tidier screens in the menu, with every tunnel's maximum.**
+  While it runs, one line says which part of the test is going and each row
+  shows its echoes, its state and, once measured, the most it carried each way.
+  The table stays inside the terminal, where a long one used to be redrawn over
+  itself. The verdict is one table — steady (fastest first), unstable, down and
+  not run — with maximum and average speed for each tunnel.
+
+- **AmneziaWG engine v3.1.20261221** (from v3.1.20260828), and `golang.org/x/crypto` 0.62.0. The engine fixes a few races in its own handshake and padding settings and refuses a junk minimum above the maximum, which Backpack already refused.
+- **The CLI menu is grouped.** The main menu stands under *Tunnels*, *Control*
+  and *This Server*, and so do Manage, Web Panel and a tunnel's Edit screen under
+  headings of their own. **Some numbers moved:** Connection Test is 4 (was 0),
+  Telegram Bot 6, Optimize 7, Backup & Restore 9, Uninstall 10, and `0` leaves
+  the menu as it goes back everywhere else. Setup Iran (1), Setup Kharej (2),
+  Manage (3), Web Panel (5) and Update (8) are where they were. The Telegram
+  screen stays open after an action, and screens no longer print their heading
+  twice.
+- **New tunnel cards.** One tunnel to a row, in three parts: what it is, how it
+  is doing now, and how the last day went. Ping, jitter, loss and resends stand
+  side by side; download and upload are drawn apart; a strip shows the last 24
+  hours with the uptime of the day and the week, the drops, and the newest thing
+  the diagnosis recorded. Today's traffic, the connection pool, the limits, the
+  tunnel process's memory and open files, and KCP's repair counts are there
+  too. On a phone the three parts stack, with nothing left out.
+  Every card is the same size, whatever its tunnel has to say.
+- **Panel: cards and dialogs keep their size.** Manage, Connection test, Path
+  analysis, the Assistant and every dialog that reads or lists something no
+  longer grow or shrink as answers arrive or choices change; the inside scrolls.
+- **Panel on a phone: the Tunnels page no longer keeps the browser busy** (#129).
+  The glow pulsing round each online tunnel's dot was painted again on every
+  frame. With 16 tunnels on a slowed-down processor it was nearly all of the
+  work the page did: 5 seconds in every 15, against 0.2 without it. The dots are
+  still now.
+- **Documentation for what had none.** The READMEs list every transport and
+  feature, with new tutorials for HTTPS, the experimental transports, MASQUE,
+  kernel tunnels and AmneziaWG, and new pages for setup links, the Connection
+  Test, diagnostics, the Assistant, the built-in proxy and the command line.
+- **The panel is tidier.** The sections sit under the header on every page,
+  grouped as the menu groups them. The server meters show in full on the
+  Overview and on one line elsewhere, so a page starts near the top. Manage
+  gathers Settings, Maintenance, Health check, Alerts and Support, with its own
+  tools under *Tunnels*, *Watch* and *This server*. Tunnel cards are all one
+  width, and the traffic limit has its own icon instead of a second pencil.
+- **A quieter, sharper panel.** One graphite ramp in the dark theme and a plain
+  one in the light, with no washes, glows or coloured shadows; two weights of
+  type, corners sized to what they are on, and spacing on one scale. The header
+  and the section menu are as wide as the cards under them. The four server
+  readings are plain figures, and download and upload share one mirrored chart,
+  drawn on one scale. A tunnel card joins its Iran and kharej addresses with a
+  line that is whole while the tunnel is up. Labels are in sentence case, and
+  the sign-in pages match. Worked through with the
+  [unslop](https://github.com/heydamir/unslop) guide.
+- **Add tunnel, every transport and carrier.** AmneziaWG and the kernel methods
+  showed an empty form for about twenty seconds on a server without a public
+  address of its own, then put "-" in the address field; they open at once now.
+  Every dialog's icon sits in its box, the transport families make two even
+  rows, and on a phone the menu and the Edit tabs no longer run off the screen.
+
 ## v2.1.0 — 2026-12-19
 
 ### Changed

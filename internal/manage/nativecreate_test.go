@@ -1,6 +1,7 @@
 package manage
 
 import (
+	"github.com/backpack/backpack/config"
 	"strings"
 	"testing"
 )
@@ -98,15 +99,38 @@ func TestTheNativeFormIsCheckedBeforeAnythingIsWritten(t *testing.T) {
 }
 
 func TestSuggestNativeGivesAFormEveryFieldItNeeds(t *testing.T) {
-	a := SuggestNative(NativeAWG)
+	a := SuggestNative(NativeAWG, "203.0.113.5")
 	if a["port"] != 25999 || a["localIp"] == "" || a["name"] == "" {
 		t.Errorf("awg = %v", a)
 	}
-	k := SuggestNative("xgre")
+	k := SuggestNative("xgre", "203.0.113.5")
 	if k["mtu"] != 1472 || k["localIp"] == "" || k["peerIp"] == "" {
 		t.Errorf("xgre = %v", k)
 	}
-	if got := SuggestNative("nope"); got["localIp"] != nil {
+	if got := SuggestNative("nope", ""); got["localIp"] != nil {
 		t.Errorf("an unknown method got a pair: %v", got)
+	}
+}
+
+// A second AmneziaWG tunnel offered the first one's addresses never started:
+// its peer route was already taken.
+func TestASecondAWGTunnelIsOfferedItsOwnPortAndAddresses(t *testing.T) {
+	port, local, peer := suggestAWG(nil)
+	if port != 25999 || local != "10.254.248.1/32" || peer != "10.254.248.2/32" {
+		t.Fatalf("first tunnel: %d %s %s", port, local, peer)
+	}
+	first := config.AWGConfig{ListenPort: port, Address: local, PeerAddress: peer}
+	port, local, peer = suggestAWG([]config.AWGConfig{first})
+	if port != 26000 || local != "10.254.249.1/32" || peer != "10.254.249.2/32" {
+		t.Fatalf("second tunnel: %d %s %s", port, local, peer)
+	}
+}
+
+// A second fou-gre tunnel offered port 5555 again was refused after every
+// question had been answered.
+func TestASecondKernelTunnelIsOfferedAnotherPort(t *testing.T) {
+	first := freeKernelPort(nil)
+	if second := freeKernelPort(map[int]bool{first: true}); second == first {
+		t.Fatalf("offered %d twice", first)
 	}
 }

@@ -11,6 +11,8 @@ import { closeScreen } from './ui/screen.js';
 import { mountStrip } from './ui/strip.js';
 import { startPWA } from './ui/pwa.js';
 import * as api from './api.js';
+import { startSeason } from './ui/season.js';
+import { holdPage, answered } from './ui/loader.js';
 
 /* ---- appearance ----------------------------------------------------------
    Two choices, both remembered: the ground (dark or light) and the accent. The
@@ -22,7 +24,7 @@ function setTheme(t) {
   /* The browser paints the address bar and the notch from this, so it has to
      follow the ground rather than stay at whatever the markup shipped with. */
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', t === 'light' ? '#f2f2f2' : '#070707');
+  if (meta) meta.setAttribute('content', t === 'light' ? '#fafafa' : '#141415');
   markAppearance();
 }
 
@@ -38,7 +40,7 @@ function markAppearance() {
   const a = document.body.dataset.accent || 'none';
   document.querySelectorAll('#ap-theme button')
     .forEach(b => b.classList.toggle('on', b.dataset.theme === t));
-  document.querySelectorAll('#ap-accent button')
+  document.querySelectorAll('#ap-accent [data-a]')
     .forEach(b => b.classList.toggle('on', b.dataset.a === a));
 }
 
@@ -92,7 +94,8 @@ function lazy(load, pick) {
     let gone = false;
     let down = () => {};
     ctx.setTeardown(() => { gone = true; down(); });
-    load().then(m => {
+    /* returned, so a page knows when its own code has arrived */
+    return load().then(m => {
       if (gone) return;
       m[pick]({ ...ctx, setTeardown: fn => { if (fn) down = fn; } });
     }).catch(err => {
@@ -123,17 +126,20 @@ const starView     = lazy(() => import('./views/support.js'), 'starView');
 const supportView  = lazy(() => import('./views/support.js'), 'supportView');
 /* The four sections. Each renders into #view; the strip above them is chrome
    and belongs to no section. */
-router.route('/', overview);
-router.route('/conntest', connTestView);
-router.route('/analysis', analysisView);
-router.route('/assistant', assistantView);
-router.route('/tunnels', dashboard);
+/* A page shows itself once what it asked for has arrived. The terminal is not
+   one of them: it reads nothing and takes the keyboard as it opens. */
+const page = view => ctx => holdPage($('#view'), view(ctx));
+router.route('/', page(overview));
+router.route('/conntest', page(connTestView));
+router.route('/analysis', page(analysisView));
+router.route('/assistant', page(assistantView));
+router.route('/tunnels', page(dashboard));
 router.route('/terminal', terminalView);
-router.route('/manage', manageView);
+router.route('/manage', page(manageView));
 /* Servers is out of the dock while the fleet is reworked. The route stays so a
    bookmark or a link from an alert still opens something rather than bouncing
    to the overview. */
-router.route('/servers', serversView);
+router.route('/servers', page(serversView));
 
 /* A screen that opens over the fleet keeps the fleet underneath: the route
    renders the dashboard first, then puts the dialog on top of it, so closing
@@ -192,13 +198,10 @@ router.route('/star',        over(starView));
    the page on the loader. */
 (function boot() {
   const start = Date.now(), MIN = 700, MAX = 9000;
-  let done = false, settled = 0;
+  let done = false;
 
   const mark = id => {
     document.getElementById(id)?.classList.add('done');
-    settled++;
-    const arc = $('#boot-arc');
-    if (arc) arc.style.strokeDashoffset = String(194 * (1 - settled / 2));
   };
 
   const reveal = () => {
@@ -216,7 +219,7 @@ router.route('/star',        over(starView));
 
   const a = store.loadStats().then(() => mark('read-stats'));
   const b = store.loadTunnels().then(() => mark('read-tunnels'));
-  Promise.allSettled([a, b]).then(reveal);
+  Promise.allSettled([a, b]).then(answered).then(reveal);
   setTimeout(reveal, MAX);
 })();
 
@@ -241,7 +244,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let theme = 'dark', accent = 'none';
   try {
     theme = localStorage.getItem('bp_theme') || 'dark';
-    accent = localStorage.getItem('bp_accent') || 'signal';
+    accent = localStorage.getItem('bp_accent') || 'orange';
   } catch (e) {}
   setTheme(theme);
   setAccent(accent);
@@ -273,6 +276,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   bind('#alerts-btn', 'click', () => router.go('/alerts'));
   startPWA();
+  startSeason();
   bind('.warnbar .act', 'click', () => router.go('/health'));
 
   document.addEventListener('keydown', ev => {
@@ -294,6 +298,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const at = ['/conntest', '/analysis', '/assistant', '/tunnels', '/terminal', '/manage'].find(p => path.startsWith(p))
       || (path.startsWith('/t/') || path === '/add' ? '/tunnels'
         : PAGES[router.getHome()] && router.getHome() !== '/servers' ? router.getHome() : '/');
+    /* The overview is the page about this machine, so it gets the meters in
+       full; every other page starts sooner under one line of them. */
+    $('#strip')?.classList.toggle('mini', at !== '/');
     document.querySelectorAll('#dock [data-dock]').forEach(b => {
       const on = b.dataset.dock === at;
       b.classList.toggle('on', on);

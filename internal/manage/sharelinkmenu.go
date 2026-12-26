@@ -102,7 +102,7 @@ func setupFromLink() {
 			tui.PressEnter()
 			return
 		}
-		name := tui.PromptDefault("Tunnel Name", peerName(link))
+		name := tui.PromptDefault("Tunnel Name", freeName(peerName(link)))
 		tui.Info("Kernel " + c.Method + " · " + c.LocalIP + " / " + c.PeerIP)
 		if tui.Confirm("Create This Tunnel", true) {
 			if result, e := installKernel(name, c); e != nil {
@@ -123,7 +123,7 @@ func setupFromLink() {
 			tui.PressEnter()
 			return
 		}
-		name := tui.PromptDefault("Tunnel Name", peerName(link))
+		name := tui.PromptDefault("Tunnel Name", freeName(peerName(link)))
 		c.Interface = tui.PromptDefault("Exclusive Interface Name", c.Interface)
 		tui.Info("AmneziaWG peer " + c.Endpoint + " · " + c.Address + " ↔ " + c.PeerAddress)
 		if tui.Confirm("Create This Tunnel", true) {

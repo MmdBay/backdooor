@@ -140,11 +140,10 @@ type FineTune struct {
 	ZeroCopy bool `json:"zeroCopy"` // plain TCP only
 
 	// Encryption is the stream transports' encryption mode ("none",
-	// "stealth", ...), Splash and ShadowSNI its other two keys. Both ends must
+	// "stealth", ...), Splash its other key. Both ends must
 	// carry the same. See config.EncryptionConfig.
 	Encryption string `json:"encryption"`
 	Splash     bool   `json:"splash"`
-	ShadowSNI  string `json:"shadowSni"`
 	// Covers is Chameleon's list, comma separated (config: chameleon).
 	Covers string `json:"covers"`
 	// Speed is tcp and tcpmux's speed ("none" or "stripe"), StripeConns the
@@ -284,7 +283,6 @@ func tuneOf(s TunnelSpec) FineTune {
 		ZeroCopy:        s.ZeroCopy,
 		Encryption:      s.Encryption.EncryptionMode(),
 		Splash:          s.Encryption.Splash,
-		ShadowSNI:       s.Encryption.ShadowSNI,
 		Covers:          strings.Join(s.Encryption.Chameleon, ", "),
 		Speed:           s.Speed.SpeedMode(),
 		StripeConns:     s.Speed.StripeConns,
@@ -323,9 +321,6 @@ func (f FineTune) apply(s *TunnelSpec) {
 		s.ZeroCopy = f.ZeroCopy && s.Transport == "tcp"
 	}
 	// The encryption, among what the transport carries; anything else is none.
-	if f.has("shadowSni") {
-		s.Encryption.ShadowSNI = strings.TrimSpace(f.ShadowSNI)
-	}
 	if f.has("splash") {
 		s.Encryption.Splash = f.Splash
 	}
@@ -479,9 +474,8 @@ type NewTunnel struct {
 }
 
 // CreateTunnel builds a tunnel from a filled form and starts it. It returns the
-// service name, and whether that service came up — a tunnel whose port is taken
-// is created and reported as not running, exactly as the CLI reports it, rather
-// than being refused after the config was already written.
+// service name, and whether that service came up. A port something else holds is
+// refused before anything is written, as the CLI refuses it.
 func CreateTunnel(n NewTunnel) (service string, active bool, err error) {
 	// Checked before the form is turned into a configuration, because building
 	// one has side effects — a WSS server generates a certificate — and doing
@@ -605,6 +599,9 @@ func ApplyTunnel(n NewTunnel) (service string, active bool, created bool, err er
 func refuseBusyForwards(s TunnelSpec) error {
 	if s.Role != "server" {
 		return nil
+	}
+	if p := busyTunnelPort(s); p != "" {
+		return fmt.Errorf("port %s is already in use by another program on this server — pick another tunnel port", p)
 	}
 	if busy := reverseBusyPorts(s.Ports, s.BindAddr, s.Transport); len(busy) > 0 {
 		return fmt.Errorf("already in use on this server: %s — the tunnel port or the web "+
@@ -929,7 +926,7 @@ func (e TunnelEdit) editTuning(s *TunnelSpec, shown FineTune) (bool, error) {
 			return false, fmt.Errorf("the %s preset applies to the udp+kcp+fec transport only, not %q",
 				presetLabel(p), s.Transport)
 		}
-		ApplyPreset(s, p)
+		ReapplyPreset(s, p)
 		changed = true
 	}
 	if e.Tune != nil {

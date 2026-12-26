@@ -4,7 +4,7 @@
  */
 
 import { $, $$, el, esc, copyText } from '../lib/dom.js';
-import { flag, kindLabel } from '../lib/format.js';
+import { kindLabel, flagMark } from '../lib/format.js';
 import * as api from '../api.js';
 import * as store from '../store.js';
 import { openScreen } from '../ui/screen.js';
@@ -53,29 +53,29 @@ const KNOWN = [
        older than the fix still tears down over it. */
     when: ({ kindOf, olderThan }) => kindOf('l3') && olderThan('1.7.5'),
     title: 'The layer-3 read is failing',
-    detail: 'too many segments means the kernel passed more packet pieces than the tunnel had buffers for.',
-    fix: 'Update to 1.7.5 or later. Nothing to change on the kharej.',
+    detail: 'Too many packet pieces for the buffers.',
+    fix: 'Update to 1.7.5+ on this end.',
   },
   {
     rx: /too many segments/i,
     /* Same line, on a build that already handles it. Worth explaining, because
        it is alarming and it is not a fault. */
     when: ({ kindOf }) => kindOf('l3'),
-    title: 'A burst the device could not split in one go',
-    detail: 'The kernel passed more packet pieces than there were buffers. This build keeps what fits and reads the rest next time.',
-    fix: 'Nothing. A busy moment, not a failure.',
+    title: 'Burst too big for one read',
+    detail: 'The rest is read next time.',
+    fix: 'Nothing to do.',
   },
   {
     rx: /bind: address already in use/i,
-    title: 'A port it needs is taken',
-    detail: 'Something else is already listening on that port.',
-    fix: 'Find it with ss -ltnp, then stop it or move this tunnel to another port.',
+    title: 'Port already in use',
+    detail: 'Something else is listening.',
+    fix: 'Find it with ss -ltnp, or change the port.',
   },
   {
     rx: /no route to host|connection refused/i,
-    title: 'The peer is not answering',
-    detail: 'The address resolves but nothing accepts a connection on that port.',
-    fix: 'Check the other side is running and its firewall allows this address.',
+    title: 'Peer not answering',
+    detail: 'Nothing accepts on that port.',
+    fix: 'Check the other side and its firewall.',
   },
 ];
 
@@ -127,7 +127,7 @@ export async function logsView(ctx) {
     bind: async (root, close) => {
       /* The header is the card's, so the dialog is obviously about that tunnel. */
       const fl = root.querySelector('.dh .fl');
-      if (fl) fl.textContent = flag(t?.peerCountry) || flag(t?.country) || '·';
+      if (fl) fl.innerHTML = flagMark(t);
       const ttl = root.querySelector('.dh .ttl > div');
       if (ttl) ttl.textContent = name;
       const sub = root.querySelector('.dh .ttl small');
@@ -166,7 +166,7 @@ export async function logsView(ctx) {
 
       const copyLog = async () => {
         if (await copyText(lines.join('\n'))) toast('Log copied.');
-        else toast('This browser would not copy it — use Download instead.', true);
+        else toast('Copy failed — use Download.', true);
       };
       const tools = $$('.tool', root);
       (root.querySelector('#copyBtn')
@@ -221,7 +221,10 @@ export async function logsView(ctx) {
             countNote.textContent = `${lines.length} ${lines.length === 1 ? 'line' : 'lines'}`
               + (follow ? ' · following' : ' · paused');
           }
-        } catch (e) { oops(e); }
+        } catch (e) {
+          if (!lines.length) box.innerHTML = '<div class="ln info"><span class="msg">Could not read the log.</span></div>';
+          oops(e);
+        }
       };
       await pull();
 

@@ -6,21 +6,22 @@ which CLI menu entry does the same job. It exists because the panel is the part
 of Backpack hardest to describe in prose — there is no command to quote and no
 file to show.
 
-<p align="center"><img src="../img/panel-map.svg" alt="The panel's navigation: three sections in a dock — Overview, Servers, Tunnels — with dialogs opening over whichever section you were on." width="100%"></p>
+<p align="center"><img src="../img/panel-map.svg" alt="The panel's navigation: seven pages in a dock, with dialogs opening over whichever page you were on." width="100%"></p>
 
 ## How the panel is shaped
 
 Three things, and it helps to know which is which before reading the list:
 
-**The strip** sits above everything and belongs to no screen. It is this machine
-right now: processor, memory, and what is moving this second. It keeps updating
-while a dialog is open.
-
-**Five sections**, chosen from the dock: **Overview**, **Connection test**,
-**Tunnels**, **Terminal**, **Manage**. Only these are pages (Servers is out of
-the dock for now, and its address still works). Each renders into the same slot, and
-switching between them is the only navigation that replaces what you are
+**The dock** sits under the header on every page, in three groups and then
+Manage: **Overview**; **Tunnels**, **Connection test**, **Analysis**;
+**Terminal**, **Assistant**; **Manage**. Only these are pages (Servers is out of
+the dock for now, and its address still works). Each renders into the same slot,
+and switching between them is the only navigation that replaces what you are
 looking at.
+
+**The strip** belongs to no screen. It is this machine right now: processor,
+memory, disk, swap and what is moving this second — in full on the Overview, one
+line on every other page. It keeps updating while a dialog is open.
 
 **Dialogs** — everything else. A dialog opens *over* the section you were on
 and closing it puts you back exactly there, so opening Health check from the
@@ -70,17 +71,17 @@ command to carry to the other end and nothing to wait for. See
 
 *CLI: nothing. There is no Backpack state on a managed server to configure.*
 
-### AmneziaWG / kernel… — the Tunnels screen
+### AmneziaWG and kernel tunnels — Add tunnel
 
-The **AmneziaWG / kernel…** button next to *Add tunnel* makes the Iran end of an AmneziaWG
-tunnel or of a kernel one (fou-gre, gue-ipip, ipip, sit, xgre) in two boxes: which kind,
-then that kind's own fields, filled with a free subnet, a free name and this server's public
-IP. AmneziaWG has no kharej address to give (the kharej dials in); a kernel tunnel needs the
-kharej's IPv4; the kinds that carry IPv6 inside have no forwarded ports. The tunnel is
-written and started by the same routine the menu uses, then the panel opens its Share
-screen, where the setup link for the kharej is. Kernel tunnels are not encrypted, and the
-box says so. The kharej end is that link, applied on the other server.
+They are two of the carriers under **Add tunnel → Direct**, offered on the Iran side. Pick
+**AmneziaWG** or **Kernel Tunnel** and the form shows that kind's own fields, filled with a
+free subnet, a free name and this server's public IP. AmneziaWG has no kharej address to give
+(the kharej dials in); a kernel tunnel (fou-gre, gue-ipip, ipip, sit, xgre) needs the kharej's
+IPv4; the kinds that carry IPv6 inside have no forwarded ports. The tunnel is written and
+started by the same routine the menu uses, then the panel opens its Setup link screen, which
+holds the link for the kharej. Kernel tunnels are not encrypted, and the box says so.
 CLI: Setup Iran → Direct → AmneziaWG or a kernel method.
+
 ### Review before saving — the Edit screen
 
 *Save* on a tunnel's Edit screen first asks the server what the edit would change, writing
@@ -110,20 +111,24 @@ single silent port, refusals that look like injected resets, intermittent drops,
 narrow path, rewritten DNS), each with what to do. Every verdict is worded as what the
 evidence resembles: a filter cannot be seen from outside, only its effects. The
 report can be copied as text, with the host part of every address hidden by
-default. One analysis runs at a time; admin only to start one.
+default. One analysis runs at a time; admin only to start one. The page is laid out
+like the Connection Test: the far end or the verdict on the left, one row for each
+measurement on the right, its evidence folded under it.
 
 ### Assistant — `#/assistant`
 
 How to let an AI assistant read both ends of the tunnels. `backpack --mcp` answers an
 assistant over standard input and output — the Model Context Protocol — and the assistant
 starts it itself, over ssh for a server that is not the machine it runs on, so nothing new
-is exposed: no port, no token. The page gives the configuration to paste for Claude Desktop
-and the two commands for Claude Code, one entry for the Iran server and one for the kharej
-server, so the assistant sees both sides of one tunnel together, and lists the tools it will
-be able to use. Every tool only reads: the report, the Diagnosis findings, one path analysis
-of a tunnel's far end, and a tunnel's journal. By default tunnel names are shown as
-tunnel-1, tunnel-2… and the host part of every address is hidden; `--mcp-unmasked` turns that
-off, and the page says what that sends to whoever runs the assistant.
+is exposed: no port, no token. The page is laid out like Path analysis: on the left the
+app (Claude Code, Claude Desktop, ChatGPT/Codex, Gemini CLI, Cursor, VS Code, any other
+MCP app, or a web chat), the two addresses and the SSH port; on the right the steps — an
+SSH key, the command or file in that app's own spelling, and questions to ask. A web chat
+cannot start a local server, so for it the page builds the report to paste. Every tool
+only reads: the report, the Diagnosis findings, one path analysis of a tunnel's far end,
+and a tunnel's journal. By default tunnel names are shown as tunnel-1, tunnel-2… and the
+host part of every address is hidden; `--mcp-unmasked` turns that off, and the page says
+where that goes.
 
 ### Connection test — `#/conntest`
 
@@ -168,7 +173,7 @@ shows one tick box per transport (served by the panel, so a transport added to
 the test appears in it), and only the ticked ones are tested. Nothing ticked
 tests them all.
 
-*CLI: 0 Connection Test → Iran.*
+*CLI: 4 Connection Test → Iran.*
 
 ### Terminal — `#/terminal`
 
@@ -183,7 +188,10 @@ and the alert feed. The shell stays open while you move between sections.
 Auto Refresh (a 24-hour dial counting down to the next restart on the server's
 clock), the Built-in Proxy (on this server, or wired to a reverse tunnel with the
 kharej's `backpack proxy enable` line; a test that speaks its handshake) and
-File Locations (a search bar that opens), on one page.
+Server tuning and File Locations (a search bar that opens), on one page. Across
+the top are the pages that open over it — Settings, Maintenance, Health check,
+Alerts, Support — and the tools follow under *Tunnels*, *Watch* and *This
+server*.
 
 Below them, two cards for when something is wrong. **Diagnosis** lists what the
 server recorded — a tunnel down or restarted, a stretch of heavy resending, a change
@@ -197,9 +205,16 @@ save. Nothing is sent from the panel.
 
 ### Tunnels — `#/tunnels`
 
-The fleet of tunnels as cards, each with its state, its rate chart, and the
-actions for it. This is where start, stop, restart and delete live, and where
-every per-tunnel screen below is opened from.
+The fleet of tunnels, one card to a row. A card shows both ends and what is
+switched on; ping, jitter, probe loss and resends with a chart of download and
+upload; and the last 24 hours — a mark for each half hour, the uptime of the day
+and the week, the drops, the newest finding from Diagnosis, today's traffic, the
+connection pool, the limits and the tunnel process's memory and open files.
+Every card is the same size; something wrong with a tunnel is said where its
+newest finding stands. The
+day comes from the history the monitor service writes every five minutes, so a
+new tunnel shows none until the first of those. This is where start, stop,
+restart and delete live, and where every per-tunnel screen below is opened from.
 
 *CLI: Manage → Manage Tunnels.*
 
@@ -263,10 +278,12 @@ it.
 همان کار را می‌کند. وجود دارد چون پنل سخت‌ترین بخشِ این محصول برای توصیف با نوشته
 است — نه دستوری برای نقل‌کردن دارد و نه فایلی برای نشان‌دادن.
 
-**شکل پنل سه چیز است.** **نوار بالا** به هیچ صفحه‌ای تعلق ندارد: همین حالای این
-ماشین — پردازنده، حافظه، و آنچه همین ثانیه در حرکت است — و زیر دیالوگ هم به کارش
-ادامه می‌دهد. **پنج بخش** که از dock انتخاب می‌شوند: **Overview**، **Connection test**،
-**Tunnels**، **Terminal** و **Manage**؛ فقط همین‌ها صفحه‌اند (Servers فعلاً از dock بیرون است). **دیالوگ‌ها** بقیهٔ چیزهایند: روی بخشی که در
+**شکل پنل سه چیز است.** **dock** زیر سرصفحه و در همهٔ صفحه‌هاست، در سه گروه و بعد
+Manage: **Overview**؛ **Tunnels**، **Connection test**، **Analysis**؛ **Terminal**،
+**Assistant**؛ و **Manage**. فقط همین‌ها صفحه‌اند (Servers فعلاً از dock بیرون
+است). **نوار وضعیت سرور** به هیچ صفحه‌ای تعلق ندارد: همین حالای این ماشین —
+پردازنده، حافظه، دیسک و آنچه همین ثانیه در حرکت است — روی Overview کامل و در
+بقیهٔ صفحه‌ها یک‌خطی، و زیر دیالوگ هم به کارش ادامه می‌دهد. **دیالوگ‌ها** بقیهٔ چیزهایند: روی بخشی که در
 آن بودی باز می‌شوند و بستن‌شان دقیقاً به همان‌جا برمی‌گرداند — پس بازکردن Health
 check از Overview، موقع بستن تو را روی Tunnels نمی‌اندازد.
 
@@ -287,4 +304,4 @@ hash همه‌جا درست reload می‌شود. هر صفحه‌ای در ای
 
 ---
 
-*Last verified against Backpack v2.1.0.*
+*Last verified against Backpack v2.2.0.*

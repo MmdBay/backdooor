@@ -12,31 +12,35 @@
 
 import { $, esc, copyText, flashCopied } from './dom.js';
 import { ago } from './format.js';
+import { svg } from './icons.js';
 import * as api from '../api.js';
 import { oops } from '../ui/toast.js';
 
 const TAG = { down: 'down', up: 'recovered', restart: 'restart', resend: 'resending', firewall: 'firewall', stopped: 'stopped' };
 const at = t => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
+/* The evidence, without the line that only says the cause again. */
+const detail = e => (e.evidence || []).filter(x => x !== e.reason);
+
 function findings(data) {
   const events = data?.events;
-  if (!events) return '<div class="ev"><b>Could not be read</b><span>The findings did not load. Reload the page.</span></div>';
+  if (!events) return '<div class="ev"><b>Could not be read</b><span>Could not load. Reload.</span></div>';
   if (!events.length) {
-    return `<div class="ev good"><b>Nothing recorded</b><span>No tunnel has gone down, restarted or been hit by a firewall change since this was switched on. ${
-      data.firewall ? '' : 'The firewall could not be read here, so changes to it are not watched. '}Findings appear here as they happen.</span></div>`;
+    return `<div class="ev good"><b>Nothing recorded</b><span>No events yet. ${
+      data.firewall ? '' : 'Firewall changes are not watched. '}</span></div>`;
   }
   return events.map(e => `<div class="ev ${esc(e.severity || '')}">
     <b>${esc(e.summary)}<span class="tag">${esc(TAG[e.kind] || e.kind)}</span></b>
     <span>${esc(at(e.time))}${e.tunnel ? ' · ' + esc(e.tunnel) : ''}</span>
     ${e.reason ? `<span class="why">${esc(e.reason)}</span>` : ''}
-    ${(e.evidence || []).map(x => `<span class="evd">${esc(x)}</span>`).join('')}
+    ${detail(e).map(x => `<span class="evd">${esc(x)}</span>`).join('')}
   </div>`).join('');
 }
 
 const asText = events => (events || []).map(e => [
   `${new Date(e.time).toISOString()}  ${e.tunnel ? '[' + e.tunnel + '] ' : ''}${e.summary}`,
   e.reason ? `    cause: ${e.reason}` : '',
-  ...(e.evidence || []).map(x => `    ${x}`),
+  ...detail(e).map(x => `    ${x}`),
 ].filter(Boolean).join('\n')).join('\n\n');
 
 /* Draws both cards into host and wires them. Returns nothing; the cards read
@@ -44,18 +48,18 @@ const asText = events => (events || []).map(e => [
 export function mountInsight(host) {
   host.innerHTML = `
   <div class="tl-card mg-tool mg-ins" id="mgDiag">
-    <div class="mg-h"><div><b>Diagnosis</b><small id="dgSum">Reading…</small></div></div>
+    <div class="mg-h"><span class="ic">${svg('pulse', 'iA')}</span><div><b>Diagnosis</b><small id="dgSum">Reading…</small></div></div>
     <div class="ins-list" id="dgList"></div>
     <div class="ins-bar"><button type="button" class="tl-btn" id="dgCopy">Copy as text</button><button type="button" class="tl-btn ghost" id="dgClear">Clear</button></div>
   </div>
   <div class="tl-card mg-tool mg-ins" id="mgReport">
-    <div class="mg-h"><div><b>Report</b><small>For whoever helps you — nothing is sent from here</small></div></div>
+    <div class="mg-h"><span class="ic">${svg('logs', 'iA')}</span><div><b>Report</b><small>Nothing is sent</small></div></div>
     <pre class="ins-pre" id="rpText">Open to build it.</pre>
-    <label class="ins-mask"><input type="checkbox" id="rpMask" checked> hide tunnel names and the host part of addresses</label>
+    <label class="ins-mask"><input type="checkbox" id="rpMask" checked> hide names and addresses</label>
     <div class="ins-bar"><button type="button" class="tl-btn solid" id="rpBuild">Build the report</button>
       <button type="button" class="tl-btn" id="rpCopy" disabled>Copy</button>
       <button type="button" class="tl-btn" id="rpSave" disabled>Save as file</button>
-      <button type="button" class="tl-btn ghost" id="rpGh">Report a problem on GitHub</button></div>
+      <button type="button" class="tl-btn ghost" id="rpGh">Report on GitHub</button></div>
   </div>`;
 
   let data = null, text = '';
@@ -85,12 +89,12 @@ export function mountInsight(host) {
       text = (await api.report($('#rpMask', host).checked)).text;
       out.textContent = text;
       copy.disabled = save.disabled = false;
-    } catch (err) { text = ''; out.textContent = 'The report could not be built: ' + (err.message || err); }
+    } catch (err) { text = ''; out.textContent = 'Report failed: ' + (err.message || err); }
     b.disabled = false;
   });
   $('#rpMask', host).addEventListener('change', () => {
     text = ''; copy.disabled = save.disabled = true;
-    out.textContent = 'Build it again with the new setting.';
+    out.textContent = 'Build it again.';
   });
   copy.addEventListener('click', e => { if (text) { copyText(text); flashCopied(e.currentTarget); } });
   save.addEventListener('click', () => {
